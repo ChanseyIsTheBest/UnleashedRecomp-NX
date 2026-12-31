@@ -6,6 +6,8 @@
 #include "iso_file_system.h"
 #include "xcontent_file_system.h"
 
+#include <media/stand_in.h>
+
 #include "hashes/apotos_shamar.h"
 #include "hashes/chunnan.h"
 #include "hashes/empire_city_adabat.h"
@@ -135,7 +137,9 @@ static bool checkFile(const FilePair &pair, const uint64_t *fileHashes, const st
     const std::string fileName(pair.first);
     const uint32_t hashCount = pair.second;
     const std::filesystem::path filePath = targetDirectory / fileName;
-    if (!std::filesystem::exists(filePath))
+    // A file that is only there as one of the smaller ones made from it (media/stand_in.h).
+    const auto standIn = std::filesystem::exists(filePath) ? nullptr : media::Open(filePath);
+    if (!standIn && !std::filesystem::exists(filePath))
     {
         journal.lastResult = Journal::Result::FileMissing;
         journal.lastErrorMessage = fmt::format("File {} does not exist.", fileName);
@@ -143,7 +147,7 @@ static bool checkFile(const FilePair &pair, const uint64_t *fileHashes, const st
     }
 
     std::error_code ec;
-    size_t fileSize = std::filesystem::file_size(filePath, ec);
+    size_t fileSize = standIn ? size_t(standIn->Size()) : std::filesystem::file_size(filePath, ec);
     if (ec)
     {
         journal.lastResult = Journal::Result::FileReadFailed;
@@ -154,6 +158,26 @@ static bool checkFile(const FilePair &pair, const uint64_t *fileHashes, const st
     if (checkSizeOnly)
     {
         journal.progressTotal += fileSize;
+    }
+    else if (standIn && !media::SameBytes(filePath))
+    {
+        // Not the original's bytes, so not its hash. Opening it checked its header, its tables and its length.
+        journal.progressCounter += fileSize;
+    }
+    else if (standIn)
+    {
+        size_t read = 0;
+        fileData.resize(fileSize);
+        const bool good = standIn->Read(0, fileData.data(), fileSize, &read) && read == fileSize;
+        const uint64_t fileHash = XXH3_64bits(fileData.data(), fileSize);
+        if (!good || std::find(fileHashes, fileHashes + hashCount, fileHash) == fileHashes + hashCount)
+        {
+            journal.lastResult = Journal::Result::FileHashFailed;
+            journal.lastErrorMessage = fmt::format("The packed file of {} is damaged.", fileName);
+            return false;
+        }
+
+        journal.progressCounter += fileSize;
     }
     else
     {

@@ -4,59 +4,50 @@
 
 <p align=center>Sonic Unleashed (Xbox 360) on the Nintendo Switch, as homebrew: the Switch port of
 <a href="https://github.com/hedge-dev/UnleashedRecomp">Unleashed Recompiled</a>.<br>
-Version 1.0.0 by hedge-dev/ChanseyIsTheBest.</p>
+Version 2.0.0 by hedge-dev/ChanseyIsTheBest.</p>
 
 ## Install
 
-You need your own copy of the game for the Xbox 360 (US or EU; the Japanese one is not supported) and its title update. The
-six adventure packs are optional but worth having: they bring better lighting for the whole game. How to get the files from an
-Xbox 360: from its [hard drive](docs/DUMPING-en.md) or over [USB](docs/DUMPING-USB-en.md).
+Use the web installer with your own copy of the game for the Xbox 360 (US or EU; the Japanese one is not supported) and its
+title update. The six adventure packs are optional but worth having: they bring better lighting for the whole game.
+**https://chanseyisthebest.github.io/unleashed-nx-installer/**
 
-1. Install the game on a PC with [Unleashed Recompiled](https://github.com/hedge-dev/UnleashedRecomp/releases/latest). Its
-   installer checks your files and makes the folders `game`, `update`, `patched` and, with the packs, `dlc`.
-2. Copy those folders to the SD card, and put `UnleashedRecomp.nro` from the
-   [releases page](https://github.com/ChanseyIsTheBest/UnleashedRecomp-NX/releases/latest) beside them:
+It makes the whole `switch/UnleashedRecomp/` folder for your SD card, in your browser: nothing is uploaded. It makes the
+game's shaders for the Switch, re-encodes the movies to H.265 and the music and voices to Opus, and leaves everything else as
+it is, so the game takes about 7.3 GB with all packs. How to get the files from an Xbox 360: from its
+[hard drive](docs/DUMPING-en.md) or over [USB](docs/DUMPING-USB-en.md).
 
-   ```
-   sdmc:/switch/UnleashedRecomp
-   ├── UnleashedRecomp.nro
-   ├── game
-   ├── update
-   ├── patched
-   └── dlc        (optional)
-   ```
+**From 1.0.0:** the NRO holds no shaders of the game any more. It needs `unleashed_shaders.bin` beside it, which the installer
+makes, and says so if the file is missing. `config.toml` and the `save` folder stay as they are.
 
-3. Start it as an application, not from the album: there a program gets too little memory.
-
-Any other folder of the SD card works too. To update an installed copy, replace the NRO: `config.toml` and the `save` folder
-stay as they are. If a new version misbehaves, delete its `cache` folder.
+Start it as an application, not from the album: there a program gets too little memory.
 
 ## Features
 
 - The whole game with its title update, and the adventure packs when you have them.
-- Handheld at 648 lines on the 720p screen and docked at 864 on 1080p output. The Resolution Scale option is kept for each of
-  the two.
-- Unleashed Recompiled's own additions: the options menu, achievements, the menus in the game's six languages, and Xbox or
-  PlayStation button icons.
-- Sixteen rounds of performance work measured on the console, which leave the picture as it was
-  ([docs/SWITCH-PERFORMANCE.md](https://github.com/ChanseyIsTheBest/UnleashedRecomp-NX/blob/switch-1.0.0/docs/SWITCH-PERFORMANCE.md)).
-  Nearly every change has a switch of its own in `config.toml`.
+- A native Switch renderer (deko3d) in place of the Vulkan driver of 1.0.0: the 3D image at 1280x720 handheld, and at 1600x900
+  on the TV, which MAKO enlarges to 1080p.
+- In the options menu: the resolution, anti-aliasing (CMAA2, SMAA or FXAA, also together with MSAA), the upscaler (MAKO,
+  FSR 1, bilinear or nearest) and its sharpness, frame generation (LSFG, with your own Lossless Scaling), rumble strength and
+  the left stick's dead zone.
+- Unleashed Recompiled's own additions: achievements, the menus in the game's six languages, and Xbox or PlayStation button
+  icons.
+- The code generator, the machine-made copies of the busiest functions and the memory predictor of
+  [renut_nx_ultimate_base](https://github.com/ChanseyIsTheBest/renut_nx_ultimate_base).
 - Built with PGO and LTO, trained on the console; no log files unless `SwitchLog` is on.
-- Handheld it asks for the 460.8 MHz GPU profile that commercial games use too (`SwitchHandheldGpuBoost`).
 
 ## Known problems
 
-- A shader that appears for the first time is made on the console, which can be a short stop. It is kept in `cache`.
+- A shader that is not in the installer's set is made on the console when it first appears. It is kept in `cache`.
 - The bugs of the original game are still there; see the
   [original project's list](https://github.com/hedge-dev/UnleashedRecomp#known-issues).
 
 ## Building
 
 This repository holds no game files: the build makes the recompiled code and the shaders from your own copy.
-`tools/build-switch.sh` makes the NRO and names the tools and files it needs; the source code of 1.0.0 is on the branch
-[switch-1.0.0](https://github.com/ChanseyIsTheBest/UnleashedRecomp-NX/tree/switch-1.0.0). The Vulkan driver is described in
-[docs/SWITCH-MESA.md](https://github.com/ChanseyIsTheBest/UnleashedRecomp-NX/blob/switch-1.0.0/docs/SWITCH-MESA.md). For the PC
-versions use the [original project](https://github.com/hedge-dev/UnleashedRecomp).
+[docs/SWITCH-DEKO3D.md](docs/SWITCH-DEKO3D.md) describes the renderer, the build and the training, and every finding of this
+version; [docs/SWITCH-PERFORMANCE.md](docs/SWITCH-PERFORMANCE.md) has the work up to 1.0.0. For the PC versions use the
+[original project](https://github.com/hedge-dev/UnleashedRecomp).
 
 ## Credits
 
@@ -72,9 +63,13 @@ versions use the [original project](https://github.com/hedge-dev/UnleashedRecomp
   [brianuuuSonic](https://github.com/brianuuu) and [Kitzuku](https://github.com/Kitzuku). Who did what is in the
   [credits of the original project](https://github.com/hedge-dev/UnleashedRecomp#credits).
 - **[NaGaa95](https://github.com/NaGaa95/UnleashedRecomp-NX)**: the Nintendo Switch port this one continues.
-- **ChanseyIsTheBest**: this version, its performance work and its fixes.
-- **[Mesa](https://www.mesa3d.org)** (the NVK Vulkan driver), **[devkitPro](https://devkitpro.org)**,
+- **ChanseyIsTheBest**: this version, and the base its renderer, generator and tools come from.
+- **[deko3d](https://github.com/devkitPro/deko3d)** and **[uam](https://github.com/devkitPro/uam)** by fincs, **[devkitPro](https://devkitpro.org)**,
   **[switchbrew](https://github.com/switchbrew/libnx)** and **[plume](https://github.com/renderbag/plume)**: what it runs on.
+- **[reNut and masterspike52](https://github.com/masterspike52/reNut)**, **[Tom Clay](https://github.com/rexglue/rexglue-sdk)**
+  (ReXGlue), **[Eugenio Segala](https://github.com/eugeniosegala/MAKO)** (MAKO), **[Intel](https://github.com/GameTechDev/CMAA2)**
+  (CMAA2), PalindromicBreadLoaf (lsfg-deko3d), **[StevensND](https://github.com/StevensND)** and the others in
+  [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - **[Mr-Wiseguy](https://github.com/Mr-Wiseguy)** ([N64: Recompiled](https://github.com/N64Recomp/N64Recomp)),
   **[xenia-project](https://github.com/xenia-project/xenia)**, **[Katlin Daigler](https://katlindaigler.carbonmade.com)**,
   **[ocornut](https://github.com/ocornut)** ([Dear ImGui](https://github.com/ocornut/imgui)) and

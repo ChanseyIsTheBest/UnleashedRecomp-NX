@@ -43,6 +43,14 @@ void CaptureSwitchMemoryRegions(Memory& memory) noexcept
     svcGetInfo(&memory.switchHeapSize, InfoType_HeapRegionSize, CUR_PROCESS_HANDLE, 0);
 }
 
+// The loader hands a homebrew program its process handle. An emulator that starts the program itself has none to give: the
+// handle that stands for the current process does there (renut ultimate base, guest_memory_switch.cpp).
+Handle OwnProcess() noexcept
+{
+    const Handle handle = envGetOwnProcessHandle();
+    return handle != INVALID_HANDLE ? handle : CUR_PROCESS_HANDLE;
+}
+
 bool HasSwitchProcessMemorySyscalls() noexcept
 {
     return envIsSyscallHinted(SWITCH_SVC_MAP_PROCESS_MEMORY) &&
@@ -101,11 +109,11 @@ bool MapSwitchProcessMemoryRange(Memory& memory, size_t offset, size_t size) noe
     codeAlias = virtmemFindCodeMemory(alignedSize, SWITCH_PAGE_SIZE);
     if (codeAlias != nullptr)
     {
-        rc = svcMapProcessCodeMemory(envGetOwnProcessHandle(), reinterpret_cast<uintptr_t>(codeAlias), reinterpret_cast<uintptr_t>(backing), alignedSize);
+        rc = svcMapProcessCodeMemory(OwnProcess(), reinterpret_cast<uintptr_t>(codeAlias), reinterpret_cast<uintptr_t>(backing), alignedSize);
         if (R_SUCCEEDED(rc))
         {
             codeAliasMapped = true;
-            rc = svcSetProcessMemoryPermission(envGetOwnProcessHandle(), reinterpret_cast<uintptr_t>(codeAlias), alignedSize, Perm_Rw);
+            rc = svcSetProcessMemoryPermission(OwnProcess(), reinterpret_cast<uintptr_t>(codeAlias), alignedSize, Perm_Rw);
         }
     }
     virtmemUnlock();
@@ -121,7 +129,7 @@ bool MapSwitchProcessMemoryRange(Memory& memory, size_t offset, size_t size) noe
     if (R_FAILED(rc))
     {
         if (codeAliasMapped)
-            svcUnmapProcessCodeMemory(envGetOwnProcessHandle(), reinterpret_cast<uintptr_t>(codeAlias), reinterpret_cast<uintptr_t>(backing), alignedSize);
+            svcUnmapProcessCodeMemory(OwnProcess(), reinterpret_cast<uintptr_t>(codeAlias), reinterpret_cast<uintptr_t>(backing), alignedSize);
 
         free(backing);
         memory.switchInitFailureReason = "code memory alias setup failed";
@@ -129,10 +137,10 @@ bool MapSwitchProcessMemoryRange(Memory& memory, size_t offset, size_t size) noe
         return false;
     }
 
-    rc = svcMapProcessMemory(reinterpret_cast<void*>(destination), envGetOwnProcessHandle(), reinterpret_cast<uintptr_t>(codeAlias), alignedSize);
+    rc = svcMapProcessMemory(reinterpret_cast<void*>(destination), OwnProcess(), reinterpret_cast<uintptr_t>(codeAlias), alignedSize);
     if (R_FAILED(rc))
     {
-        svcUnmapProcessCodeMemory(envGetOwnProcessHandle(), reinterpret_cast<uintptr_t>(codeAlias), reinterpret_cast<uintptr_t>(backing), alignedSize);
+        svcUnmapProcessCodeMemory(OwnProcess(), reinterpret_cast<uintptr_t>(codeAlias), reinterpret_cast<uintptr_t>(backing), alignedSize);
         free(backing);
         memory.switchInitFailureReason = "svcMapProcessMemory failed";
         CaptureSwitchCommitFailure(memory, alignedOffset, destination, rc);
@@ -145,8 +153,8 @@ bool MapSwitchProcessMemoryRange(Memory& memory, size_t offset, size_t size) noe
     }
     catch (...)
     {
-        svcUnmapProcessMemory(reinterpret_cast<void*>(destination), envGetOwnProcessHandle(), reinterpret_cast<uintptr_t>(codeAlias), alignedSize);
-        svcUnmapProcessCodeMemory(envGetOwnProcessHandle(), reinterpret_cast<uintptr_t>(codeAlias), reinterpret_cast<uintptr_t>(backing), alignedSize);
+        svcUnmapProcessMemory(reinterpret_cast<void*>(destination), OwnProcess(), reinterpret_cast<uintptr_t>(codeAlias), alignedSize);
+        svcUnmapProcessCodeMemory(OwnProcess(), reinterpret_cast<uintptr_t>(codeAlias), reinterpret_cast<uintptr_t>(backing), alignedSize);
         free(backing);
         memory.switchInitFailureReason = "commit chunk tracking allocation failed";
         CaptureSwitchCommitFailure(memory, alignedOffset, destination, 0);
@@ -174,7 +182,13 @@ Memory::Memory()
 #elif defined(__SWITCH__)
     CaptureSwitchMemoryRegions(*this);
 
+#ifdef UNLEASHED_RECOMP_BASE_CODE
+    // The base's generated code checks a call's target against the code and 64 KB more, rounded up to 4 KB, before it reads the table
+    // (renut_pch.h, REX_DISPATCH_CHECK_SIZE): the table covers that range, its tail null.
+    const size_t lookupTableSize = ((static_cast<size_t>(PPC_CODE_SIZE) + 0x10000 + 0xFFF) & ~static_cast<size_t>(0xFFF)) * 2;
+#else
     const size_t lookupTableSize = static_cast<size_t>(PPC_CODE_SIZE) * 2;
+#endif
     const size_t imageAndLookupSize = static_cast<size_t>(PPC_IMAGE_SIZE) + lookupTableSize;
 
     if (!HasSwitchProcessMemorySyscalls())
@@ -183,10 +197,13 @@ Memory::Memory()
         return;
     }
 
+    // [Switch] Round 11: one more page, reserved and never committed, after the 4 GB window. With SWITCH_WIDE_DFORM
+    // (tools/switch-codegen-pass.py) a register + displacement access whose 32-bit sum would wrap past 4 GB lands in
+    // it instead of in guest page 0, and faults the same way (ppc_context.h, PPC_LOAD_U32_D).
     virtmemLock();
-    base = static_cast<uint8_t*>(virtmemFindAslr(PPC_MEMORY_SIZE, SWITCH_PAGE_SIZE));
+    base = static_cast<uint8_t*>(virtmemFindAslr(PPC_MEMORY_SIZE + SWITCH_PAGE_SIZE, SWITCH_PAGE_SIZE));
     if (base != nullptr)
-        reservation = virtmemAddReservation(base, PPC_MEMORY_SIZE);
+        reservation = virtmemAddReservation(base, PPC_MEMORY_SIZE + SWITCH_PAGE_SIZE);
     virtmemUnlock();
 
     if (base == nullptr)
@@ -263,6 +280,10 @@ bool Memory::CommitRange(size_t offset, size_t size) noexcept
         return base != nullptr;
 
     if (offset >= PPC_MEMORY_SIZE || size > PPC_MEMORY_SIZE - offset)
+        return false;
+
+    // Guest page 0 is never mapped: null pointers fault, and so do accesses that wrap past 4 GB (see the guard page).
+    if (offset < SWITCH_PAGE_SIZE)
         return false;
 
     const size_t begin = AlignDown(offset, SWITCH_PAGE_SIZE);

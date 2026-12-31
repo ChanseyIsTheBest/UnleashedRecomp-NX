@@ -1,0 +1,45 @@
+// FXAA in the renut ultimate base's form for the Tegra X1 (its fxaa.hlsli), written there after the console form of the published
+// algorithm (Timothy Lottes, FXAA 3.11): green is the luma; two gathers find the pixels without an edge; an edge is blurred along its
+// direction with two taps, or four where they do not overshoot. Every pixel is written, with the source's alpha.
+//   param0  the contrast that an edge needs, relative to its brightest luma     param1  and at least this
+layout(location = 0) out vec4 out_var_SV_Target0;
+
+void main()
+{
+    vec2 uv = in_var_TEXCOORD0;
+    vec2 halfTexel = g_Push.scale * 0.5;
+    // At the pixel's upper left corner: W, the pixel, N, NW. At its lower right one: S, SE, E, the pixel.
+    vec4 ul = textureGather(dk_src, uv - halfTexel, 1);
+    vec4 lr = textureGather(dk_src, uv + halfTexel, 1);
+    float highest = max(max(max(ul.z, lr.x), max(ul.x, lr.z)), ul.y);
+    float lowest = min(min(min(ul.z, lr.x), min(ul.x, lr.z)), ul.y);
+    vec4 colour;
+    bool plain = highest - lowest < max(g_Push.param1, highest * g_Push.param0);
+    if (!plain)
+    {
+        // The corners' luma, each the average of its four texels, and the direction across its change.
+        float nw = dot(ul, vec4(0.25));
+        float se = dot(lr, vec4(0.25));
+        float ne = textureLod(dk_src, uv + vec2(g_Push.scale.x, -g_Push.scale.y) * 0.5, 0.0).y + 1.0 / 384.0;
+        float sw = textureLod(dk_src, uv + vec2(-g_Push.scale.x, g_Push.scale.y) * 0.5, 0.0).y;
+        float a = sw - ne;
+        float b = se - nw;
+        vec2 direction = vec2(a + b, a - b);
+        float squared = dot(direction, direction);
+        plain = squared < 1e-12; // A pixel alone has none.
+        if (!plain)
+        {
+            vec2 along = direction * inversesqrt(squared);
+            vec2 near = along * halfTexel;
+            // Stretched, up to two texels, where the edge is nearly level or upright.
+            vec2 far = clamp(along / vec2(max(min(abs(along.x), abs(along.y)) * 8.0, 1e-6)), vec2(-2.0), vec2(2.0)) * (g_Push.scale * 2.0);
+            vec4 two = textureLod(dk_src, uv - near, 0.0) + textureLod(dk_src, uv + near, 0.0);
+            vec4 four = (textureLod(dk_src, uv - far, 0.0) + textureLod(dk_src, uv + far, 0.0)) * 0.25 + two * 0.25;
+            bool over = four.y < min(min(nw, sw), min(ne, se)) || four.y > max(max(nw, sw), max(ne, se));
+            colour = vec4(over ? two.xyz * 0.5 : four.xyz, textureLod(dk_src, uv, 0.0).w);
+        }
+    }
+    if (plain)
+        colour = textureLod(dk_src, uv, 0.0);
+    out_var_SV_Target0 = colour;
+}

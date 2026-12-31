@@ -32,8 +32,8 @@ namespace
     // [Switch] The window follows the console's output: 1920x1080 docked, 1280x720 in handheld mode. The default
     // display resolution tells which without an applet message loop (none runs here, so appletGetOperationMode()
     // would keep its first value); a dock set to 720p counts as handheld. Its change event says when to look again.
-    // The Resolution Scale option is kept per mode ([Switch] SwitchDockedResolutionScale 0.8 = 864p,
-    // SwitchHandheldResolutionScale 0.9 = 648p).
+    // The Resolution Scale option is kept per mode ([Switch] SwitchDockedResolutionScale 0.8333333 = 900p,
+    // SwitchHandheldResolutionScale 1 = 720p).
     constexpr int DOCKED_WIDTH = 1920;
     constexpr int DOCKED_HEIGHT = 1080;
 
@@ -49,6 +49,24 @@ namespace
             return height >= DOCKED_HEIGHT;
 
         return appletGetOperationMode() == AppletOperationMode_Console;
+    }
+
+    // A test (SwitchTestDockChange, 0): every so many seconds as if the console went into its dock or out of it. True when it is time for the other.
+    bool g_testOtherMode = false;
+
+    bool TestDockChange()
+    {
+        if (Config::SwitchTestDockChange <= 0)
+            return false;
+
+        static auto s_last = std::chrono::steady_clock::now();
+        const auto now = std::chrono::steady_clock::now();
+        if (now - s_last < std::chrono::seconds(int32_t(Config::SwitchTestDockChange)))
+            return false;
+
+        s_last = now;
+        g_testOtherMode = !g_testOtherMode;
+        return true;
     }
 
     // The mode's scale becomes the option's value, and its default what the option's reset gives.
@@ -299,8 +317,6 @@ void GameWindow::Init(const char* sdlVideoDriver)
         DWM_WINDOW_CORNER_PREFERENCE wcp = DWMWCP_DONOTROUND;
         DwmSetWindowAttribute(s_renderWindow, DWMWA_WINDOW_CORNER_PREFERENCE, &wcp, sizeof(wcp));
     }
-#elif defined(SDL_VULKAN_ENABLED)
-    s_renderWindow = s_pWindow;
 #elif defined(__linux__)
     s_renderWindow = { info.info.x11.display, info.info.x11.window };
 #elif defined(__APPLE__)
@@ -322,9 +338,10 @@ void GameWindow::Update()
     // Docked or handheld now? A new size goes to the swap chain, which is made again at it (plume's needsResize,
     // then CheckSwapChain) and sets the window's size; the game then remakes its render targets (g_needsResize),
     // at the mode's resolution scale.
-    if (g_displayResolutionEventValid && R_SUCCEEDED(eventWait(&g_displayResolutionEvent, 0)))
+    const bool testChange = TestDockChange();
+    if ((g_displayResolutionEventValid && R_SUCCEEDED(eventWait(&g_displayResolutionEvent, 0))) || testChange)
     {
-        const bool docked = QueryDocked();
+        const bool docked = QueryDocked() != g_testOtherMode;
         if (docked != g_docked)
         {
             g_docked = docked;
@@ -607,10 +624,6 @@ uint32_t GameWindow::GetWindowFlags()
 
     if (Config::Fullscreen)
         flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
-
-#ifdef SDL_VULKAN_ENABLED
-    flags |= SDL_WINDOW_VULKAN;
-#endif
 
     return flags;
 #endif

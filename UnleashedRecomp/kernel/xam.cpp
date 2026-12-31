@@ -2,6 +2,7 @@
 #include "xam.h"
 #include "xdm.h"
 #include <hid/hid.h>
+#include <hid/stick_response.h>
 #include <ui/game_window.h>
 #include <cpu/guest_thread.h>
 #include <os/logger.h>
@@ -456,7 +457,14 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
     memset(state, 0, sizeof(*state));
 
     if (hid::IsInputAllowed())
+    {
         hid::GetState(userIndex, state);
+
+        // The left stick's dead zones (0: the stick as it is). The keyboard's directions below are not a stick's.
+        const auto response = hid::MakeStickResponse(Config::LeftStickDeadzone, Config::LeftStickAntiDeadzone, Config::LeftStickOuterDeadzone);
+        state->Gamepad.sThumbLX = hid::ShapeStickAxis(state->Gamepad.sThumbLX, response);
+        state->Gamepad.sThumbLY = hid::ShapeStickAxis(state->Gamepad.sThumbLY, response);
+    }
 
     auto keyboardState = SDL_GetKeyboardState(NULL);
 
@@ -544,6 +552,9 @@ uint32_t XamInputSetState(uint32_t userIndex, uint32_t flags, XAMINPUT_VIBRATION
 
     ByteSwapInplace(vibration->wLeftMotorSpeed);
     ByteSwapInplace(vibration->wRightMotorSpeed);
+
+    vibration->wLeftMotorSpeed = hid::ScaleMotorSpeed(vibration->wLeftMotorSpeed, Config::VibrationStrength);
+    vibration->wRightMotorSpeed = hid::ScaleMotorSpeed(vibration->wRightMotorSpeed, Config::VibrationStrength);
 
     return hid::SetState(userIndex, vibration);
 }

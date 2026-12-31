@@ -1,0 +1,110 @@
+// CMAA2's edges by a compute pass whose threads share the pixels of their group (the renut ultimate base's port 2068, cmaa2_edges_shared_cs,
+// which has the first form of both halves): the same bits in two other ways.
+//   GATHERED  the pixels are read four at a time, a colour after the other: 15 reads a thread in place of 25, and none of a pixel that no
+//             block of the group asks for
+//   FEW       the steps are made row by row, so that a thread keeps two rows of them and not all six: 30 registers in place of 76, and
+//             more groups at work while others wait for the texture unit
+layout(local_size_x = 8, local_size_y = 4, local_size_z = 1) in;
+layout(binding = 0) uniform sampler2D t_colour;  // point, clamped
+layout(binding = 0, r32ui) uniform writeonly uimage2D u_edges;
+layout(binding = 0, std430) writeonly buffer Cmaa2Found { uint head[8]; uint found[]; };
+#if defined(GATHERED)
+#define WIDE 34
+#define FIRST 0
+#else
+#define WIDE 40
+#define FIRST 3
+#endif
+shared float bright[20 * WIDE];  // the group's pixels, from one above and (at FIRST) one to the left of its first block on
+void main()
+{
+    if (gl_GlobalInvocationID.x + gl_GlobalInvocationID.y == 0u)  // the two draws of what will be found (DkDrawIndirectData), and how many middles of Zs
+    {
+        head[0] = 0u; head[1] = 1u; head[2] = 0u; head[3] = 0u;
+        head[4] = 0u; head[5] = 1u; head[6] = 0u; head[7] = 0u;
+        found[most.w] = 0u;
+    }
+    int i = int(gl_LocalInvocationIndex);
+#if defined(GATHERED)
+    // 17 x 9 times 2 x 2 pixels, one of them a thread, five times (the seven too many go below the last row)
+    vec2 origin = vec2(ivec2(gl_WorkGroupID.xy) * ivec2(32, 16) - 4);
+#define READ(n) \
+    { \
+        int four = i + n * 32, y = four * 241 >> 12, x = four - y * 17; \
+        vec2 uv = (origin + vec2(float(x), float(y)) * 2.0) * pic.zw; \
+        vec4 g = textureGather(t_colour, uv, 1), r = textureGather(t_colour, uv, 0), b = textureGather(t_colour, uv, 2); \
+        vec4 c = g * 0.587 + r * 0.299 + b * 0.114; \
+        int to = (y * WIDE + x) * 2; \
+        bright[to] = c.w; bright[to + 1] = c.z; bright[to + WIDE] = c.x; bright[to + WIDE + 1] = c.y; \
+    }
+    READ(0) READ(1) READ(2) READ(3) READ(4)
+#else
+    {
+    // 25 times 8 x 4 pixels, a pixel a thread; four threads that follow each other have 2 x 2 of them
+    ivec2 lane = ivec2((i & 1) | (i >> 1 & 2) | (i >> 2 & 4), (i >> 1 & 1) | (i >> 2 & 2));
+    vec2 uv = (vec2(ivec2(gl_WorkGroupID.xy) * ivec2(32, 16) + lane - ivec2(8, 5)) + 0.5) * pic.zw;
+    int to = lane.y * WIDE + lane.x;
+#define READ(m, n) { vec3 c = textureLod(t_colour, vec2(u##m, v##n), 0.0).rgb; bright[to + n * 4 * WIDE + m * 8] = c.g * 0.587 + c.r * 0.299 + c.b * 0.114; }
+    float u0 = uv.x, u1 = uv.x + 8.0 * pic.z, u2 = uv.x + 16.0 * pic.z, u3 = uv.x + 24.0 * pic.z, u4 = uv.x + 32.0 * pic.z;
+    float v0 = uv.y, v1 = uv.y + 4.0 * pic.w, v2 = uv.y + 8.0 * pic.w, v3 = uv.y + 12.0 * pic.w, v4 = uv.y + 16.0 * pic.w;
+#define READS(n) READ(0, n) READ(1, n) READ(2, n) READ(3, n) READ(4, n)
+    READS(0) READS(1) READS(2) READS(3) READS(4)
+    }
+#endif
+    memoryBarrierShared();
+    barrier();
+    // the pixels -1 to 4 across and down of the thread's block
+    int from = int(gl_LocalInvocationID.y) * 4 * WIDE + int(gl_LocalInvocationID.x) * 4 + FIRST;
+#if defined(FEW)
+    // (a row n and the one above it, m)
+    float m0, m1, m2, m3, m4, m5, n0, n1, n2, n3, n4, n5;
+    float h1, h2, h3, h4, h5, g1, g2, g3, g4, g5; // the steps from m to n, and from the row above m to m
+    float v0, v1, v2, v3, v4;                     // from a pixel of n to the one at its right
+    float p1, p2, p3, p4, p5;                     // the greater of the two steps down that meet at a pixel of m
+    float q1, q2, q3, q4, r1, r2, r3, r4;         // of the two across, at a pixel of n and at one of m
+    float w1, w2, w3, w4;                         // m's steps across
+    float right = 0.0, below = 0.0;
+#define LOAD(at) n0 = bright[from + at * WIDE + 0]; n1 = bright[from + at * WIDE + 1]; n2 = bright[from + at * WIDE + 2]; n3 = bright[from + at * WIDE + 3]; n4 = bright[from + at * WIDE + 4]; n5 = bright[from + at * WIDE + 5];
+#define NEXT m0 = n0; m1 = n1; m2 = n2; m3 = n3; m4 = n4; m5 = n5; g1 = h1; g2 = h2; g3 = h3; g4 = h4; g5 = h5; r1 = q1; r2 = q2; r3 = q3; r4 = q4; w1 = v1; w2 = v2; w3 = v3; w4 = v4;
+#define STEPS_DOWN h1 = abs(n1 - m1); h2 = abs(n2 - m2); h3 = abs(n3 - m3); h4 = abs(n4 - m4); h5 = abs(n5 - m5);
+#define STEPS_ACROSS v0 = abs(n1 - n0); v1 = abs(n2 - n1); v2 = abs(n3 - n2); v3 = abs(n4 - n3); v4 = abs(n5 - n4); q1 = max(v0, v1); q2 = max(v1, v2); q3 = max(v2, v3); q4 = max(v3, v4);
+    // no edge: 1, times the bit's number
+#define NONE(step, a, b, bit) float(step <= max(a, b) * edg.w + edg.z) * bit
+#define RIGHT(bit) p1 = max(g1, h1); p2 = max(g2, h2); p3 = max(g3, h3); p4 = max(g4, h4); p5 = max(g5, h5); right += NONE(w1, p1, p2, bit) + NONE(w2, p2, p3, (bit * 2.0)) + NONE(w3, p3, p4, (bit * 4.0)) + NONE(w4, p4, p5, (bit * 8.0));
+#define BELOW(bit) below += NONE(h1, r1, q1, bit) + NONE(h2, r2, q2, (bit * 2.0)) + NONE(h3, r3, q3, (bit * 4.0)) + NONE(h4, r4, q4, (bit * 8.0));
+    LOAD(0) m1 = n1; m2 = n2; m3 = n3; m4 = n4; m5 = n5;
+    LOAD(1) STEPS_DOWN STEPS_ACROSS
+    NEXT LOAD(2) STEPS_DOWN RIGHT(1.0) STEPS_ACROSS BELOW(1.0)
+    NEXT LOAD(3) STEPS_DOWN RIGHT(16.0) STEPS_ACROSS BELOW(16.0)
+    NEXT LOAD(4) STEPS_DOWN RIGHT(256.0) STEPS_ACROSS BELOW(256.0)
+    NEXT LOAD(5) STEPS_DOWN RIGHT(4096.0) STEPS_ACROSS BELOW(4096.0)
+#else
+#define ROW(n, at) float n##0 = bright[from + at * WIDE + 0], n##1 = bright[from + at * WIDE + 1], n##2 = bright[from + at * WIDE + 2], n##3 = bright[from + at * WIDE + 3], n##4 = bright[from + at * WIDE + 4], n##5 = bright[from + at * WIDE + 5];
+    // v: from a pixel to the one at its right; h: to the one below; p, q: the greater of the two steps down that meet at a pixel, of the two across
+#define V(n) float v##n##0 = abs(n##1 - n##0), v##n##1 = abs(n##2 - n##1), v##n##2 = abs(n##3 - n##2), v##n##3 = abs(n##4 - n##3), v##n##4 = abs(n##5 - n##4);
+#define H(m, n) float h##m##1 = abs(n##1 - m##1), h##m##2 = abs(n##2 - m##2), h##m##3 = abs(n##3 - m##3), h##m##4 = abs(n##4 - m##4), h##m##5 = abs(n##5 - m##5);
+#define P(m, n) float p##n##1 = max(h##m##1, h##n##1), p##n##2 = max(h##m##2, h##n##2), p##n##3 = max(h##m##3, h##n##3), p##n##4 = max(h##m##4, h##n##4), p##n##5 = max(h##m##5, h##n##5);
+#define Q(n) float q##n##1 = max(v##n##0, v##n##1), q##n##2 = max(v##n##1, v##n##2), q##n##3 = max(v##n##2, v##n##3), q##n##4 = max(v##n##3, v##n##4);
+    // no edge: 1, times the bit's number
+#define NONE(step, m, n, bit) float(step <= max(m, n) * edg.w + edg.z) * bit
+#define ACROSS(n, bit) (NONE(v##n##1, p##n##1, p##n##2, bit) + NONE(v##n##2, p##n##2, p##n##3, (bit * 2.0)) + NONE(v##n##3, p##n##3, p##n##4, (bit * 4.0)) + NONE(v##n##4, p##n##4, p##n##5, (bit * 8.0)))
+#define DOWN(m, n, bit) (NONE(h##m##1, q##m##1, q##n##1, bit) + NONE(h##m##2, q##m##2, q##n##2, (bit * 2.0)) + NONE(h##m##3, q##m##3, q##n##3, (bit * 4.0)) + NONE(h##m##4, q##m##4, q##n##4, (bit * 8.0)))
+    ROW(a, 0) ROW(b, 1) ROW(c, 2) ROW(d, 3) ROW(e, 4) ROW(f, 5)
+    V(b) V(c) V(d) V(e) V(f)
+    H(a, b) H(b, c) H(c, d) H(d, e) H(e, f)
+    P(a, b) P(b, c) P(c, d) P(d, e)
+    Q(b) Q(c) Q(d) Q(e) Q(f)
+    float right = ACROSS(b, 1.0) + ACROSS(c, 16.0) + ACROSS(d, 256.0) + ACROSS(e, 4096.0);
+    float below = DOWN(b, c, 1.0) + DOWN(c, d, 16.0) + DOWN(d, e, 256.0) + DOWN(e, f, 4096.0);
+#endif
+    vec2 block = vec2(gl_GlobalInvocationID.xy) + 0.5;
+    uint edges = ~(uint(right) | uint(below) << 16);
+    if (block.x > end.x)
+        edges &= rest.x;
+    if (block.y > end.y)
+        edges &= rest.y;
+    // (nothing outside of the picture; rest.zw: as many cells as blocks, and one)
+    if (any(equal(gl_GlobalInvocationID.xy, uvec2(0u))) || any(greaterThanEqual(gl_GlobalInvocationID.xy, rest.zw)))
+        edges = 0u;
+    imageStore(u_edges, ivec2(gl_GlobalInvocationID.xy), uvec4(edges));
+}

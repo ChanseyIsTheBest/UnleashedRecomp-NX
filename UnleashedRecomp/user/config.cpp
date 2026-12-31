@@ -300,15 +300,6 @@ CONFIG_DEFINE_ENUM_TEMPLATE(EVoiceLanguage)
     { "Japanese", EVoiceLanguage::Japanese }
 };
 
-CONFIG_DEFINE_ENUM_TEMPLATE(EGraphicsAPI)
-{
-    { "Auto", EGraphicsAPI::Auto },
-#ifdef UNLEASHED_RECOMP_D3D12
-    { "D3D12",  EGraphicsAPI::D3D12 },
-#endif
-    { "Vulkan", EGraphicsAPI::Vulkan }
-};
-
 CONFIG_DEFINE_ENUM_TEMPLATE(EWindowState)
 {
     { "Normal",    EWindowState::Normal },
@@ -337,6 +328,52 @@ CONFIG_DEFINE_ENUM_TEMPLATE(EAntiAliasing)
     { "2x MSAA", EAntiAliasing::MSAA2x },
     { "4x MSAA", EAntiAliasing::MSAA4x },
     { "8x MSAA", EAntiAliasing::MSAA8x }
+};
+
+CONFIG_DEFINE_ENUM_TEMPLATE(EPostAntiAliasing)
+{
+    { "Off",   EPostAntiAliasing::Off },
+    { "FXAA",  EPostAntiAliasing::FXAA },
+    { "SMAA",  EPostAntiAliasing::SMAA },
+    { "CMAA2", EPostAntiAliasing::CMAA2 }
+};
+
+CONFIG_DEFINE_ENUM_TEMPLATE(EUpscaler)
+{
+    { "Nearest",  EUpscaler::Nearest },
+    { "Bilinear", EUpscaler::Bilinear },
+    { "FSR1",     EUpscaler::FSR1 },
+    { "MAKO",     EUpscaler::MAKO }
+};
+
+CONFIG_DEFINE_ENUM_TEMPLATE(EFrameGeneration)
+{
+    { "Off",     EFrameGeneration::Off },
+    { "30 x2",   EFrameGeneration::From30 },
+    { "25 x2",   EFrameGeneration::From25 },
+    { "20 x2",   EFrameGeneration::From20 },
+    { "Dynamic", EFrameGeneration::Dynamic }
+};
+
+CONFIG_DEFINE_ENUM_TEMPLATE(ELsfgNetwork)
+{
+    { "Performance", ELsfgNetwork::Performance },
+    { "Quality",     ELsfgNetwork::Quality }
+};
+
+CONFIG_DEFINE_ENUM_TEMPLATE(ELsfgFlow)
+{
+    { "Full",    ELsfgFlow::Full },
+    { "Half",    ELsfgFlow::Half },
+    { "Quarter", ELsfgFlow::Quarter }
+};
+
+CONFIG_DEFINE_ENUM_TEMPLATE(ELsfgFrameSize)
+{
+    { "640x360",   ELsfgFrameSize::x360 },
+    { "960x540",   ELsfgFrameSize::x540 },
+    { "1280x720",  ELsfgFrameSize::x720 },
+    { "1920x1080", ELsfgFrameSize::x1080 }
 };
 
 CONFIG_DEFINE_ENUM_TEMPLATE(EShadowResolution)
@@ -789,17 +826,13 @@ void Config::CreateCallbacks()
     };
 
 #if defined(__SWITCH__)
+    // [Switch] The handheld screen has 1280x720 (LSFG never works above the screen's own size).
+    Config::SwitchLsfgFrameSizeHandheld.InaccessibleValues.emplace(ELsfgFrameSize::x1080);
+
     // [Switch] Kept per mode, docked and handheld (GameWindow).
     Config::ResolutionScale.ApplyCallback = [](ConfigDef<float>* def)
     {
         GameWindow::SetSwitchModeResolutionScale(def->Value);
-    };
-#endif
-
-#if defined(__SWITCH__)
-    Config::FrameGenerationFlowScale.Callback = [](ConfigDef<float, true>* def)
-    {
-        def->Value = def->Value > 0.375f ? 0.5f : 0.25f;
     };
 #endif
 }
@@ -836,6 +869,17 @@ void Config::Load()
             LOGFN_UTILITY("{} (0x{:X})", def->GetDefinition().c_str(), (intptr_t)def->GetValue());
 #endif
         }
+
+#if defined(__SWITCH__)
+        // [Switch] SwitchCmaa2 = 1 was CMAA2 on the scene, which SwitchPostAntiAliasing chooses now. (SwitchMako, the upscaler's
+        // old switch, is read no more: every config.toml had it off by itself.)
+        if (Config::SwitchCmaa2 == 1)
+        {
+            Config::SwitchCmaa2 = 0;
+            if (Config::SwitchPostAntiAliasing == EPostAntiAliasing::Off)
+                Config::SwitchPostAntiAliasing = EPostAntiAliasing::CMAA2;
+        }
+#endif
     }
     catch (toml::parse_error& err)
     {
@@ -857,8 +901,15 @@ void Config::Save()
 
     for (auto def : g_configDefinitions)
     {
+#if defined(__SWITCH__)
+        // [Switch] The [Switch] options are hidden from the menus but always written, with their defaults the first
+        // time, so config.toml lists every one of them (they are the last section; see config_def.h).
+        if (def->IsHidden() && def->GetSection() != "Switch")
+            continue;
+#else
         if (def->IsHidden())
             continue;
+#endif
 
         auto isFirstSection = section.empty();
         auto isDefWithSection = section != def->GetSection();

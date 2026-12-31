@@ -2,22 +2,25 @@
 
 #include "../../../tools/XenosRecomp/XenosRecomp/shader_common.h"
 
-#ifdef __spirv__
+#ifdef UNLEASHED_DEKO3D
 
-#define fZmin vk::RawBufferLoad<float>(g_PushConstants.PixelShaderConstants + 0)
-#define fZmax vk::RawBufferLoad<float>(g_PushConstants.PixelShaderConstants + 16)
+// [deko3d] From the constant buffers. The sampler words are read where the samplers are (byte 192): the D3D12
+// version below reads byte 64, which holds the 3D textures' words, so the linear clamped samplers MovieRendererMidAsmHook
+// asks for are not the ones it uses.
+#define fZmin g_UboPixel.v[0].x
+#define fZmax g_UboPixel.v[1].x
 
-#define Tex0_ResourceDescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 0)
-#define Tex1_ResourceDescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 4)
-#define Tex2_ResourceDescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 8)
-#define Tex3_ResourceDescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 12)
-#define Tex4_ResourceDescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 16)
+#define Tex0_ResourceDescriptorIndex UR_SHARED_UINT(0)
+#define Tex1_ResourceDescriptorIndex UR_SHARED_UINT(4)
+#define Tex2_ResourceDescriptorIndex UR_SHARED_UINT(8)
+#define Tex3_ResourceDescriptorIndex UR_SHARED_UINT(12)
+#define Tex4_ResourceDescriptorIndex UR_SHARED_UINT(16)
 
-#define Tex0_SamplerDescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 64)
-#define Tex1_SamplerDescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 68)
-#define Tex2_SamplerDescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 72)
-#define Tex3_SamplerDescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 76)
-#define Tex4_SamplerDescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 80)
+#define Tex0_SamplerDescriptorIndex UR_SHARED_UINT(192)
+#define Tex1_SamplerDescriptorIndex UR_SHARED_UINT(196)
+#define Tex2_SamplerDescriptorIndex UR_SHARED_UINT(200)
+#define Tex3_SamplerDescriptorIndex UR_SHARED_UINT(204)
+#define Tex4_SamplerDescriptorIndex UR_SHARED_UINT(208)
 
 #else
 

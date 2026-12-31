@@ -13,10 +13,15 @@
 // sums up, at most once a second, the frames that took over 100 ms. Idle otherwise: one check every 250 ms.
 namespace os::switch_stall_watch
 {
-    void Start(double seconds);
+    // loadingSeconds ([Switch] SwitchStallWatchLoadingSeconds): the same report for a loading screen that has lasted this
+    // long, though its frames keep coming (a wait among the loading threads that never ends). 0: off, each on its own.
+    void Start(double seconds, double loadingSeconds);
 
-    // Called once per presented frame (the game's main thread).
-    void OnFrame();
+    // Called once per presented frame (the game's main thread). loading: a loading screen is up.
+    void OnFrame(bool loading);
+
+    // Whether a report was begun since the start.
+    bool HasReported();
 
     // Frames presented so far (counted with the watchdog off too).
     uint64_t FrameCount();

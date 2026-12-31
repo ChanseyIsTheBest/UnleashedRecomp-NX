@@ -1,0 +1,11 @@
+// The game's downsampling (pixel shader 3016DA5F348C87A7: the mean of four places a quarter of the target's pixel from its
+// middle) without the code that worked those places out for every pixel: the same reads and the same sum.
+void main() // c24 g_ViewportSize
+{
+    vec2 d = (1.0 / c[24].xy) * 0.25;
+    vec2 a = -d + texCoord0.xy, b = d + texCoord0.xy;
+    vec4 sum = read(0, a) + read(0, vec2(b.x, a.y));
+    sum = sum + read(0, vec2(a.x, b.y));
+    sum = sum + read(0, b);
+    oC0 = sum * 0.25;
+}

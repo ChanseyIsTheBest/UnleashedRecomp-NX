@@ -1,0 +1,26 @@
+// The game's depth of field, how blurred each pixel is, from its depth (pixel shaders C20BFEE4B086F5EF, with a mark for the
+// sky, and 6B812461EA74928D). c4 g_MtxInvProjection, c150 g_DepthOfFieldFocusNearFarRange
+layout(location = 1) in vec4 texCoord1;
+
+void main()
+{
+    float z = 1.0 - read(0, texCoord1.xy).x;
+    vec2 zw = texCoord0.x * c[4].zw + (texCoord0.y * c[5].zw + (z * c[6].zw + c[7].zw));
+    float away = -(zw.x * clamp(1.0 / zw.y, -FLT_MAX, FLT_MAX)); // from the camera
+    // In front of the focus: from its near end towards `y`; behind it, everything with the other sign: from its far end
+    // towards `z`.
+    bool front = c[150].x > away;
+    float side = front ? 1.0 : -1.0;
+    away = side * away;
+    float from = max(side * c[150].x - c[150].w * 0.5, away);
+    float to = from - side * (front ? c[150].y : c[150].z);
+    float blur = clamp((from - away) * clamp(1.0 / to, -FLT_MAX, FLT_MAX), 0.0, 1.0);
+#ifdef DOF_SKY
+    blur = z >= 1.0 ? 1.0 : min(blur, 254.0 / 255.0);
+#endif
+#ifdef DOF_COLOUR
+    oC0 = vec4(DOF_COLOUR(texCoord1.xy), blur);
+#else
+    oC0 = vec4(0.0, 0.0, 0.0, blur);
+#endif
+}

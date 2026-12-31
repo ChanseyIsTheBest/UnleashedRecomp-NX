@@ -20,7 +20,8 @@ struct GuestThreadContext
     PPCContext ppcContext{};
     uint8_t* thread = nullptr;
 
-    GuestThreadContext(uint32_t cpuNumber);
+    // function: the guest function the thread runs, for the memory trail's log (0: one of the port's own threads).
+    GuestThreadContext(uint32_t cpuNumber, uint32_t function = 0);
     ~GuestThreadContext();
 };
 

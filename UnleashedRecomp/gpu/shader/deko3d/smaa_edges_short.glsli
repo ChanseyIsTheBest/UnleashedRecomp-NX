@@ -1,0 +1,64 @@
+// SMAA's edges and mask (smaa_edges.glsli: authors, licence, what they are), the same numbers with fewer instructions: where no step to
+// any neighbour is an edge, which is nearly everywhere, nothing more is asked, and what is the same for every pixel comes from outside.
+layout(std140, binding = 5) uniform SmaaEdges
+{
+    vec4 places; // 1 / the source's size; half of its size
+    vec4 luma;   // the luma's weights; the threshold
+    vec2 four;   // four texels
+};
+layout(binding = 0) uniform sampler2D dk_src; // point
+
+layout(location = 0) noperspective in vec2 in_uv;
+layout(location = 0) out vec2 out_edges;
+#if defined(SMAA_COPY)
+layout(location = 1) out vec4 out_colour; // The pixel as it is.
+#endif
+
+const float WHOLE = 12582912.0; // Added to a small number and taken off again: rounded.
+
+float lumaAt(float x, float y)
+{
+    return dot(textureLod(dk_src, vec2(x, y), 0.0).xyz, luma.xyz);
+}
+
+void main()
+{
+    vec2 uv = in_uv;
+    // The neighbours outside the pixel's own 2x2 quad: left in an even column, right in an odd one; above in an even row, below in an
+    // odd one. The quad's middle lies between them.
+    precise vec2 middle = fma(uv, places.zw, vec2(WHOLE)) - vec2(WHOLE);
+    precise vec2 outside = fma(middle, four, -uv);
+
+    vec4 colour = textureLod(dk_src, uv, 0.0);
+    float sideX = lumaAt(outside.x, uv.y), sideY = lumaAt(uv.x, outside.y);
+    float here = dot(colour.xyz, luma.xyz);
+    // The step to the neighbours inside the quad is the fine derivative, the same subtraction (dFdy needs uam's patch 17).
+    float inX = abs(dFdxFine(here)), inY = abs(dFdyFine(here));
+    float outX = abs(here - sideX), outY = abs(here - sideY);
+    float most = max(max(inX, outX), max(inY, outY));
+
+    vec2 edges = vec2(0.0);
+    float mask = 0.0;
+    if (most >= luma.w)
+    {
+        bool oddX = outside.x > uv.x, oddY = outside.y > uv.y;
+        vec2 before = vec2(oddX ? inX : outX, oddY ? inY : outY); // The steps from the left one and the one above.
+        edges = step(luma.ww, before);
+        mask = 0.5; // (Without an edge of its own: one of the others is its neighbour's.)
+        if (edges.x + edges.y != 0.0)
+        {
+            // No edge beside one with more than twice its contrast.
+            float left = lumaAt(uv.x - places.x, uv.y), further = lumaAt(uv.x - 2.0 * places.x, uv.y);
+            float top = lumaAt(uv.x, uv.y - places.y), above = lumaAt(uv.x, uv.y - 2.0 * places.y);
+            most = max(most, max(abs(left - further), abs(top - above)));
+            edges *= step(vec2(most), 2.0 * before);
+            mask = edges.x + edges.y != 0.0 ? 1.0 : max(oddX ? outX : inX, oddY ? outY : inY) >= luma.w ? 0.5 : 0.0;
+        }
+    }
+
+    out_edges = edges;
+#if defined(SMAA_COPY)
+    out_colour = colour;
+#endif
+    gl_FragDepth = mask;
+}

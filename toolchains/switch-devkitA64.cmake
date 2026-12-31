@@ -6,7 +6,6 @@ set(CMAKE_SYSTEM_PROCESSOR aarch64)
 set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
 
 set(UNLEASHED_RECOMP_SWITCH ON CACHE BOOL "Build for Nintendo Switch/libnx")
-set(PLUME_PLATFORM_SWITCH ON CACHE BOOL "Build Plume with Nintendo Switch/libnx Vulkan support")
 
 if(NOT DEFINED DEVKITPRO)
   set(DEVKITPRO "/opt/devkitpro" CACHE PATH "devkitPro root")
@@ -40,12 +39,7 @@ set(_SWITCH_ARCH_FLAGS "-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -f
 set(_SWITCH_WARNING_FLAGS "-Wno-psabi")
 set(CMAKE_C_FLAGS_INIT "-ffunction-sections -fdata-sections ${_SWITCH_ARCH_FLAGS} ${_SWITCH_WARNING_FLAGS}")
 set(CMAKE_CXX_FLAGS_INIT "-ffunction-sections -fdata-sections ${_SWITCH_ARCH_FLAGS} ${_SWITCH_WARNING_FLAGS}")
-# --allow-multiple-definition: NVK ships two Rust static libs (libnak_rs.a
-# and liblibnil.a) that each bundle their own copy of the Rust runtime
-# (rust_eh_personality, std::panicking::EMPTY_PANIC, ARGV_INIT_ARRAY).
-# Mesa's own link absorbs this internally; for downstream consumers we
-# have to tell the linker to take the first definition and move on.
-set(CMAKE_EXE_LINKER_FLAGS_INIT "-specs=${DEVKITPRO}/libnx/switch.specs -Wl,--gc-sections -Wl,--allow-multiple-definition")
+set(CMAKE_EXE_LINKER_FLAGS_INIT "-specs=${DEVKITPRO}/libnx/switch.specs -Wl,--gc-sections")
 set(CMAKE_DL_LIBS "")
 
 include_directories(SYSTEM

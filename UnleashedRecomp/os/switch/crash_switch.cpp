@@ -1,16 +1,25 @@
+#include <filesystem>
+#include <string>
+#include <vector>
+
 #include <os/switch_crash.h>
+#include <os/process.h>
 #include <os/switch_cpu_profiler.h>
 #include <os/switch_stall_watch.h>
 
 #include <switch.h>
 #include <switch_build_id.h>
-#include <plume_render_interface.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <cxxabi.h>
+#include <exception>
+#include <stdexcept>
+#include <string>
+#include <thread>
 
 // See os/switch_crash.h. Nothing here takes a lock or allocates once a report has started: the thread that
 // crashed may hold the heap's, stdio's or the profiler's. The report is formatted into a static buffer and
@@ -18,25 +27,20 @@
 
 namespace
 {
-    constexpr const char* CRASH_PATH = "/switch/UnleashedRecomp/crash.log"; // On sdmc.
+    // On sdmc, next to the NRO (Init fills them in from os::process::GetExecutableRoot()).
+    char g_crashDirectory[256] = "/switch/UnleashedRecomp";
+    char g_crashPath[288] = "/switch/UnleashedRecomp/crash.log";
+    bool g_writeCrashLog = false; // SwitchLog: no log file at all without it.
     constexpr size_t STACK_DUMP_BYTES = 0x200;
     constexpr uint32_t BACKTRACE_DEPTH = 24;
     constexpr uint32_t STACK_SCAN_WORDS = 2048; // 16 KB of stack searched for return addresses.
     constexpr uint32_t STACK_SCAN_MAX = 32;
-
-    bool g_alsoStderr = false;
 
     // One report per process: a second thread that faults meanwhile waits for the first to break.
     std::atomic<bool> g_reporting{ false };
 
     char g_report[24 * 1024];
     size_t g_reportLength = 0;
-
-    // The driver's latest messages (errors), kept for a GPU report.
-    constexpr uint32_t DRIVER_MESSAGES = 8;
-    constexpr size_t DRIVER_MESSAGE_BYTES = 480;
-    char g_driverMessages[DRIVER_MESSAGES][DRIVER_MESSAGE_BYTES];
-    std::atomic<uint32_t> g_driverMessageCount{ 0 };
 
     __attribute__((format(printf, 1, 2)))
     void Append(const char* format, ...)
@@ -115,29 +119,26 @@ namespace
             (unsigned long long)ModuleBase());
     }
 
-    // Appends the report to crash.log (and to stderr.log with SwitchLog when `stderrToo`).
-    void WriteReport(bool stderrToo)
+    // Appends the report to crash.log, with SwitchLog only.
+    void WriteReport()
     {
+        if (!g_writeCrashLog)
+            return;
+
         if (FsFileSystem* fs = fsdevGetDeviceFileSystem("sdmc"))
         {
             fsFsCreateDirectory(fs, "/switch");
-            fsFsCreateDirectory(fs, "/switch/UnleashedRecomp");
-            fsFsCreateFile(fs, CRASH_PATH, 0, 0); // Fails when it exists, which is fine.
+            fsFsCreateDirectory(fs, g_crashDirectory); // Both fail when they exist, which is fine.
+            fsFsCreateFile(fs, g_crashPath, 0, 0);
 
             FsFile file;
-            if (R_SUCCEEDED(fsFsOpenFile(fs, CRASH_PATH, FsOpenMode_Write | FsOpenMode_Append, &file)))
+            if (R_SUCCEEDED(fsFsOpenFile(fs, g_crashPath, FsOpenMode_Write | FsOpenMode_Append, &file)))
             {
                 s64 size = 0;
                 fsFileGetSize(&file, &size);
                 fsFileWrite(&file, size, g_report, g_reportLength, FsWriteOption_Flush);
                 fsFileClose(&file);
             }
-        }
-
-        if (stderrToo && g_alsoStderr)
-        {
-            fwrite(g_report, 1, g_reportLength, stderr);
-            fflush(stderr);
         }
     }
 
@@ -163,16 +164,63 @@ namespace
         }
     }
 
-    void OnDriverMessage(const char* message)
+    // The frame-pointer chain from `fp`, the return addresses on the stack from `sp` and its first bytes.
+    void AppendStack(uint64_t fp, uint64_t sp)
     {
-        const uint32_t index = g_driverMessageCount.fetch_add(1, std::memory_order_relaxed) % DRIVER_MESSAGES;
-        snprintf(g_driverMessages[index], DRIVER_MESSAGE_BYTES, "%s", message);
+        // Frame-pointer chain: [fp] is the caller's fp, [fp + 8] the return address.
+        Append("[crash] frames");
+        for (uint32_t depth = 0; depth < BACKTRACE_DEPTH && fp != 0 && Readable(fp, 16); depth++)
+        {
+            const uint64_t next = reinterpret_cast<const uint64_t*>(fp)[0];
+            const uint64_t ret = reinterpret_cast<const uint64_t*>(fp)[1];
+            if (ret == 0)
+                break;
+            AppendAddress(ret);
+            if (next <= fp)
+                break;
+            fp = next;
+        }
+        Append("\n");
 
-        if (g_alsoStderr)
-            fprintf(stderr, "[vulkan] %s\n", message);
+        // Return addresses on the stack (the frame-pointer chain misses leaf and frame-less code, and recompiled
+        // functions often keep no frame pointer at all).
+        Append("[crash] stack");
+        uint32_t found = 0;
+        for (uint32_t i = 0; i < STACK_SCAN_WORDS && found < STACK_SCAN_MAX; i++)
+        {
+            const uint64_t at = sp + uint64_t(i) * 8;
+            if ((at & 0xFFF) == 0 || i == 0)
+            {
+                if (!Readable(at, 8))
+                    break;
+            }
+            const uint64_t word = *reinterpret_cast<const uint64_t*>(at);
+            if (InModule(word) && (word & 3) == 0)
+            {
+                AppendAddress(word);
+                found++;
+            }
+        }
+        Append("\n");
+
+        if (Readable(sp, STACK_DUMP_BYTES))
+        {
+            for (size_t offset = 0; offset < STACK_DUMP_BYTES; offset += 0x20)
+            {
+                const uint64_t* q = reinterpret_cast<const uint64_t*>(sp + offset);
+                Append("[crash]   sp+%03zx: %016llx %016llx %016llx %016llx\n", offset, (unsigned long long)q[0],
+                    (unsigned long long)q[1], (unsigned long long)q[2], (unsigned long long)q[3]);
+            }
+        }
+        else
+        {
+            Append("[crash]   stack unreadable\n");
+        }
     }
 
-    void OnDeviceLost(const char* call)
+    // An end that is not a CPU exception: abort (std::terminate, an exception nobody catches), libnx's and deko3d's
+    // diagAbortWithResult, the game's KeBugCheck. Horizon only says "an error occurred" for them.
+    [[noreturn]] void ReportAbort(const char* what, uint32_t result, uint64_t caller, uint64_t fp, uint64_t sp)
     {
         if (g_reporting.exchange(true))
         {
@@ -180,20 +228,18 @@ namespace
                 svcSleepThread(1'000'000'000ull);
         }
 
-        AppendHeader("GPU LOST");
-        Append("[crash] %s returned VK_ERROR_DEVICE_LOST: the GPU channel is gone and nothing more can be drawn\n", call);
-
-        const uint32_t count = g_driverMessageCount.load(std::memory_order_relaxed);
-        const uint32_t first = count > DRIVER_MESSAGES ? count - DRIVER_MESSAGES : 0;
-        if (count == 0)
-            Append("[crash] the driver reported no error message before it\n");
-        for (uint32_t i = first; i < count; i++)
-            Append("[crash] driver: %s\n", g_driverMessages[i % DRIVER_MESSAGES]);
-
+        g_reportLength = 0;
+        AppendHeader("ABORT");
+        Append("[crash] %s, result 0x%x (%04u-%04u); called from", what, result, 2000 + R_MODULE(result), R_DESCRIPTION(result));
+        AppendAddress(caller);
+        Append("\n");
+        AppendStack(fp, sp);
         Append("[crash] ============== END ==============\n");
-        WriteReport(true);
+        WriteReport();
+        svcBreak(BreakReason_Panic, result != 0 ? uintptr_t(&result) : 0, result != 0 ? sizeof(result) : 0);
         Break();
     }
+
 }
 
 // libnx turns user-mode exception handling on when these are defined. The handler runs on the thread that faulted,
@@ -228,69 +274,116 @@ extern "C"
         Append("[crash] x28 %016llx  fp  %016llx  sp  %016llx\n", (unsigned long long)context->cpu_gprs[28].x,
             (unsigned long long)context->fp.x, (unsigned long long)context->sp.x);
 
-        // Frame-pointer chain: [fp] is the caller's fp, [fp + 8] the return address.
-        Append("[crash] frames");
-        uint64_t fp = context->fp.x;
-        for (uint32_t depth = 0; depth < BACKTRACE_DEPTH && fp != 0 && Readable(fp, 16); depth++)
-        {
-            const uint64_t next = reinterpret_cast<const uint64_t*>(fp)[0];
-            const uint64_t ret = reinterpret_cast<const uint64_t*>(fp)[1];
-            if (ret == 0)
-                break;
-            AppendAddress(ret);
-            if (next <= fp)
-                break;
-            fp = next;
-        }
-        Append("\n");
-
-        // Return addresses on the stack (the frame-pointer chain misses leaf and frame-less code, and recompiled
-        // functions often keep no frame pointer at all).
-        const uint64_t sp = context->sp.x;
-        Append("[crash] stack");
-        uint32_t found = 0;
-        for (uint32_t i = 0; i < STACK_SCAN_WORDS && found < STACK_SCAN_MAX; i++)
-        {
-            const uint64_t at = sp + uint64_t(i) * 8;
-            if ((at & 0xFFF) == 0 || i == 0)
-            {
-                if (!Readable(at, 8))
-                    break;
-            }
-            const uint64_t word = *reinterpret_cast<const uint64_t*>(at);
-            if (InModule(word) && (word & 3) == 0)
-            {
-                AppendAddress(word);
-                found++;
-            }
-        }
-        Append("\n");
-
-        if (Readable(sp, STACK_DUMP_BYTES))
-        {
-            for (size_t offset = 0; offset < STACK_DUMP_BYTES; offset += 0x20)
-            {
-                const uint64_t* q = reinterpret_cast<const uint64_t*>(sp + offset);
-                Append("[crash]   sp+%03zx: %016llx %016llx %016llx %016llx\n", offset, (unsigned long long)q[0],
-                    (unsigned long long)q[1], (unsigned long long)q[2], (unsigned long long)q[3]);
-            }
-        }
-        else
-        {
-            Append("[crash]   stack unreadable\n");
-        }
+        AppendStack(context->fp.x, context->sp.x);
 
         Append("[crash] ============== END ==============\n");
 
         // Not stderr: the thread that faulted may hold its lock.
-        WriteReport(false);
+        WriteReport();
         Break();
     }
 }
 
-void os::switch_crash::Init(bool alsoStderr)
+namespace
 {
-    g_alsoStderr = alsoStderr;
-    plume::SetSwitchDriverMessageCallback(OnDriverMessage);
-    plume::SetSwitchDeviceLostCallback(OnDeviceLost);
+    // An exception that nobody catches (Horizon's library says nothing about it): its type and its text. The frames of the
+    // throw are still on the stack: without a handler nothing is unwound.
+    [[noreturn]] void OnTerminate()
+    {
+        static char s_text[384] = "std::terminate";
+        if (const std::type_info* type = abi::__cxa_current_exception_type())
+        {
+            snprintf(s_text, sizeof(s_text), "an exception that nobody catches (%s)", type->name());
+            try
+            {
+                throw;
+            }
+            catch (const std::exception& e)
+            {
+                snprintf(s_text, sizeof(s_text), "an exception that nobody catches (%s: %s)", type->name(), e.what());
+            }
+            catch (...)
+            {
+            }
+        }
+        os::switch_crash::Abort(s_text);
+    }
+}
+
+// Both are weak or alone in their object file in the console's libraries, so these take their place.
+extern "C"
+{
+    __attribute__((used, noinline)) void diagAbortWithResult(Result result)
+    {
+        ReportAbort("diagAbortWithResult", result, uint64_t(__builtin_return_address(0)), uint64_t(__builtin_frame_address(0)),
+            uint64_t(__builtin_frame_address(0)));
+    }
+
+    __attribute__((used, noinline, noreturn)) void abort(void)
+    {
+        ReportAbort("abort", 0, uint64_t(__builtin_return_address(0)), uint64_t(__builtin_frame_address(0)),
+            uint64_t(__builtin_frame_address(0)));
+    }
+}
+
+void os::switch_crash::Abort(const char* what)
+{
+    ReportAbort(what, 0, uint64_t(__builtin_return_address(0)), uint64_t(__builtin_frame_address(0)), uint64_t(__builtin_frame_address(0)));
+}
+
+void os::switch_crash::Init(bool writeLog, int32_t test)
+{
+    g_writeCrashLog = writeLog;
+    std::set_terminate(OnTerminate);
+
+    // The NRO's folder without the device: "sdmc:/switch/SonicUnleashed" -> "/switch/SonicUnleashed". Formatted now,
+    // since nothing may allocate once a report has started.
+    const std::string root = os::process::GetExecutableRoot().string();
+    if (root.rfind("sdmc:/", 0) == 0)
+    {
+        const std::string directory = root.substr(5);
+        snprintf(g_crashDirectory, sizeof(g_crashDirectory), "%s", directory.c_str());
+        snprintf(g_crashPath, sizeof(g_crashPath), "%s/crash.log", directory == "/" ? "" : directory.c_str());
+    }
+
+    if (writeLog && test != 0)
+    {
+        // (Never detached and never destroyed: detach() throws on Horizon.)
+        new std::thread([test]
+            {
+                svcSleepThread(30'000'000'000ll);
+                fprintf(stderr, "[crash] SwitchCrashTest %d: the game ends now\n", test);
+                if (test == 1)
+                    abort();
+                if (test == 2)
+                    diagAbortWithResult(MAKERESULT(Module_Libnx, LibnxError_ShouldNotHappen));
+                if (test == 3)
+                    throw std::runtime_error("SwitchCrashTest");
+                *reinterpret_cast<volatile uint32_t*>(uintptr_t(test - 4)) = 0;
+            });
+    }
+}
+
+void os::switch_crash::OnRendererMessage(const char* message)
+{
+    // The report is one "GPU FAULT" line and the indented ones right after it (plume_deko3d_commands.cpp, reportChannel).
+    static std::atomic<bool> s_inReport{ false };
+    const bool first = strncmp(message, "GPU FAULT", 9) == 0;
+    if (!first && !(message[0] == ' ' && s_inReport.load(std::memory_order_relaxed)))
+    {
+        s_inReport.store(false, std::memory_order_relaxed);
+        return;
+    }
+
+    s_inReport.store(true, std::memory_order_relaxed);
+    if (g_reporting.exchange(true))
+        return; // A crash is being reported in the same buffer.
+
+    g_reportLength = 0;
+    if (first)
+        AppendHeader("GPU LOST");
+    Append("[crash] %s\n", message);
+    WriteReport();
+    g_reportLength = 0;
+    g_reporting.store(false);
 }

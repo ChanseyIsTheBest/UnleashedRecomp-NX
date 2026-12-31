@@ -1,0 +1,14 @@
+// The push constants of the anti-aliasing and copying passes at the scene's end (gpu/deko3d_smooth.cpp, gpu/deko3d_upscale.cpp).
+layout(std140, binding = 5) uniform type_ConstantBuffer_UtilityPush
+{
+    vec2 scale;     // 1 / the source's size
+    vec2 translate; // the source's size
+    uint textureIndex;
+    uint samplerIndex;
+    float param0;
+    float param1;
+} g_Push;
+
+layout(binding = 0) uniform sampler2D dk_src;
+
+layout(location = 0) in vec2 in_var_TEXCOORD0;

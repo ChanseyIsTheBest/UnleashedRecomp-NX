@@ -1,0 +1,215 @@
+diff -u -r a/XenosRecomp/dxc_compiler.cpp b/XenosRecomp/dxc_compiler.cpp
+--- a/XenosRecomp/dxc_compiler.cpp
++++ b/XenosRecomp/dxc_compiler.cpp
+@@ -55,10 +55,16 @@
+         args[argCount++] = L"-spirv";
+         args[argCount++] = L"-fvk-use-dx-layout";
+ 
+-        if (!compilePixelShader)
++        // XENOS_RECOMP_DEKO3D=1: SPIR-V for the deko3d renderer. deko3d's upper-left origin maps D3D's clip space (y up)
++        // as it is, and shader_common.h leaves out what uam cannot compile.
++        static const bool s_deko3d = getenv("XENOS_RECOMP_DEKO3D") != nullptr && *getenv("XENOS_RECOMP_DEKO3D") == '1';
++        if (s_deko3d)
++            args[argCount++] = L"-DUNLEASHED_DEKO3D";
++
++        if (!compilePixelShader && !s_deko3d)
+             args[argCount++] = L"-fvk-invert-y";
+ 
+-        if (vulkan11)
++        if (vulkan11 && !s_deko3d)
+             args[argCount++] = L"-fspv-target-env=vulkan1.1";
+     }
+     else
+diff -u -r a/XenosRecomp/main.cpp b/XenosRecomp/main.cpp
+--- a/XenosRecomp/main.cpp
++++ b/XenosRecomp/main.cpp
+@@ -143,6 +143,22 @@
+             }
+         }
+ 
++        // XENOS_RECOMP_PART=<i>/<n>: with XENOS_RECOMP_DUMP_DIR, every n-th shader from the i-th on, so that n processes
++        // share the work; no cache either. The dump folder also gets each shader's row of the shader table.
++        unsigned part = 0, parts = 0;
++        if (const char* text = getenv("XENOS_RECOMP_PART"); text != nullptr && dumpDir != nullptr &&
++            sscanf(text, "%u/%u", &part, &parts) == 2 && parts != 0)
++        {
++            unsigned index = 0;
++            for (auto& [hash, shader] : shaders)
++            {
++                if (index++ % parts == part)
++                    only.insert(hash);
++            }
++            if (only.empty())
++                return 0;
++        }
++
+         std::for_each(std::execution::par_unseq, shaders.begin(), shaders.end(), [&](auto& hashShaderPair)
+             {
+                 auto& shader = hashShaderPair.second;
+@@ -172,6 +188,10 @@
+                     const std::string path = fmt::format("{}/{:016X}.{}.hlsl", dumpDir, hashShaderPair.first, recompiler.isPixelShader ? "ps" : "vs");
+                     writeAllBytes(path.c_str(), recompiler.out.data(), recompiler.out.size());
+ #ifdef UNLEASHED_RECOMP
++                    const std::string rowPath = fmt::format("{}/{:016X}.{}.row", dumpDir, hashShaderPair.first, recompiler.isPixelShader ? "ps" : "vs");
++                    const std::string row = fmt::format("{} {} {} {} {}\n", shader.specConstantsMask, shader.float4ConstantRegisters,
++                        shader.gatherSlots, shader.flags, shader.textureSlotsRead);
++                    writeAllBytes(rowPath.c_str(), row.data(), row.size());
+                     if (!recompiler.sinkDebug.empty())
+                     {
+                         const std::string sinkPath = fmt::format("{}/{:016X}.sink.txt", dumpDir, hashShaderPair.first);
+@@ -183,9 +203,14 @@
+                 thread_local DxcCompiler dxcCompiler;
+ 
+ #ifdef XENOS_RECOMP_DXIL
++                // [deko3d] XENOS_RECOMP_DEKO3D=1 only wants the SPIR-V.
++                static const bool s_deko3d = getenv("XENOS_RECOMP_DEKO3D") != nullptr && *getenv("XENOS_RECOMP_DEKO3D") == '1';
++                if (!s_deko3d)
++                {
+                 shader.dxil = dxcCompiler.compile(recompiler.out, recompiler.isPixelShader, recompiler.specConstantsMask != 0, false);
+                 assert(shader.dxil != nullptr);
+                 assert(*(reinterpret_cast<uint32_t *>(shader.dxil->GetBufferPointer()) + 1) != 0 && "DXIL was not signed properly!");
++                }
+ #endif
+ 
+                 IDxcBlob* spirv = dxcCompiler.compile(recompiler.out, recompiler.isPixelShader, false, true, recompiler.usesQuadOperations);
+diff -u -r a/XenosRecomp/shader_common.h b/XenosRecomp/shader_common.h
+--- a/XenosRecomp/shader_common.h
++++ b/XenosRecomp/shader_common.h
+@@ -119,6 +119,8 @@
+ 
+ #ifdef __spirv__
+ 
++#ifndef UNLEASHED_DEKO3D
++
+ struct PushConstants
+ {
+     uint64_t VertexShaderConstants;
+@@ -128,6 +130,31 @@
+ 
+ [[vk::push_constant]] ConstantBuffer<PushConstants> g_PushConstants;
+ 
++#define UR_RAW_LOAD vk::RawBufferLoad
++#define UR_QUAD_ACROSS_X(value) QuadReadAcrossX(value)
++#define UR_QUAD_ACROSS_Y(value) QuadReadAcrossY(value)
++
++#else
++
++// [deko3d] uam takes no 64-bit addresses, push constant pointers or subgroup operations. The constants always come
++// from the uniform buffers (UR_CONSTANTS_UBO is true), so the pointer side of every macro is dead; it still has to
++// compile. The quad's other pixel: with a 0 / 1 value, the fine derivative is 0 exactly when both pixels hold the
++// same value, so value | (ddx_fine != 0) is value | the neighbour's (all four pixels are alive where it is used).
++struct UrDeadPointers
++{
++    uint VertexShaderConstants;
++    uint PixelShaderConstants;
++    uint SharedConstants;
++};
++static const UrDeadPointers g_PushConstants = { 0, 0, 0 };
++
++template<typename T> T UrDeadLoad(uint address, uint alignment = 4) { return (T)0; }
++#define UR_RAW_LOAD UrDeadLoad
++#define UR_QUAD_ACROSS_X(value) (ddx_fine(float(value)) != 0.0 ? 1u : 0u)
++#define UR_QUAD_ACROSS_Y(value) (ddy_fine(float(value)) != 0.0 ? 1u : 0u)
++
++#endif
++
+ [[vk::constant_id(0)]] const uint g_SpecConstants = 0;
+ [[vk::constant_id(1)]] const uint g_SpecUnusedOutputs0 = 0;
+ [[vk::constant_id(2)]] const uint g_SpecUnusedOutputs1 = 0;
+@@ -141,21 +168,30 @@
+ struct UrConstantsVertex { float4 v[256]; };
+ struct UrConstantsPixel  { float4 v[224]; };
+ struct UrConstantsShared { float4 v[26]; };
++#ifndef UNLEASHED_DEKO3D
+ [[vk::binding(0, 4)]] ConstantBuffer<UrConstantsVertex> g_UboVertex;
+ [[vk::binding(1, 4)]] ConstantBuffer<UrConstantsPixel>  g_UboPixel;
+ [[vk::binding(2, 4)]] ConstantBuffer<UrConstantsShared> g_UboShared;
+ 
+ #define UR_CONSTANTS_UBO   ((g_SpecConstants & SPEC_CONSTANT_CONSTANTS_UBO) != 0)
++#else
++// [deko3d] The sets the ultimate base's converter knows (tools/deko3d/deko3d_glsl.py: 5, 6, 7 = UBO bindings 0, 1, 2).
++[[vk::binding(0, 5)]] ConstantBuffer<UrConstantsVertex> g_UboVertex;
++[[vk::binding(0, 6)]] ConstantBuffer<UrConstantsPixel>  g_UboPixel;
++[[vk::binding(0, 7)]] ConstantBuffer<UrConstantsShared> g_UboShared;
++
++#define UR_CONSTANTS_UBO   true
++#endif
+ #define UR_SHARED_UINT(B)  asuint(g_UboShared.v[(B) / 16][((B) % 16) / 4])
+ #define UR_SHARED_FLOAT(B) g_UboShared.v[(B) / 16][((B) % 16) / 4]
+ 
+-#define g_Booleans                 (UR_CONSTANTS_UBO ? UR_SHARED_UINT(256) : vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 256))
+-#define g_SwappedTexcoords         (UR_CONSTANTS_UBO ? UR_SHARED_UINT(260) : vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 260))
+-#define g_HalfPixelOffset          (UR_CONSTANTS_UBO ? float2(UR_SHARED_FLOAT(264), UR_SHARED_FLOAT(268)) : vk::RawBufferLoad<float2>(g_PushConstants.SharedConstants + 264))
+-#define g_AlphaThreshold           (UR_CONSTANTS_UBO ? UR_SHARED_FLOAT(272) : vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 272))
++#define g_Booleans                 (UR_CONSTANTS_UBO ? UR_SHARED_UINT(256) : UR_RAW_LOAD<uint>(g_PushConstants.SharedConstants + 256))
++#define g_SwappedTexcoords         (UR_CONSTANTS_UBO ? UR_SHARED_UINT(260) : UR_RAW_LOAD<uint>(g_PushConstants.SharedConstants + 260))
++#define g_HalfPixelOffset          (UR_CONSTANTS_UBO ? float2(UR_SHARED_FLOAT(264), UR_SHARED_FLOAT(268)) : UR_RAW_LOAD<float2>(g_PushConstants.SharedConstants + 264))
++#define g_AlphaThreshold           (UR_CONSTANTS_UBO ? UR_SHARED_FLOAT(272) : UR_RAW_LOAD<float>(g_PushConstants.SharedConstants + 272))
+ // Bit s: the texture and sampler bound to 2D slot s make a gather return exactly the texels of point
+ // fetches (see SPEC_CONSTANT_SHADOW_GATHER).
+-#define g_GatherableSlots          (UR_CONSTANTS_UBO ? UR_SHARED_UINT(276) : vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 276))
++#define g_GatherableSlots          (UR_CONSTANTS_UBO ? UR_SHARED_UINT(276) : UR_RAW_LOAD<uint>(g_PushConstants.SharedConstants + 276))
+ 
+ #define UR_REL_FROM_MEMORY ((g_SpecConstants & SPEC_CONSTANT_RELATIVE_FROM_MEMORY) != 0)
+ 
+diff -u -r a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.cpp
+--- a/XenosRecomp/shader_recompiler.cpp
++++ b/XenosRecomp/shader_recompiler.cpp
+@@ -1331,7 +1331,7 @@
+ 
+                 // Dynamic UBO (a hardware constant bank on Maxwell) or 64-bit pointer, chosen by
+                 // SPEC_CONSTANT_CONSTANTS_UBO when the pipeline is created. See shader_common.h.
+-                println("#define {}(INDEX) select((INDEX) < {}, (UR_CONSTANTS_UBO ? g_Ubo{}.v[{} + min(INDEX, {})] : vk::RawBufferLoad<float4>(g_PushConstants.{}ShaderConstants + ({} + min(INDEX, {})) * 16, 0x10)), 0.0)",
++                println("#define {}(INDEX) select((INDEX) < {}, (UR_CONSTANTS_UBO ? g_Ubo{}.v[{} + min(INDEX, {})] : UR_RAW_LOAD<float4>(g_PushConstants.{}ShaderConstants + ({} + min(INDEX, {})) * 16, 0x10)), 0.0)",
+                     constantName, tailCount, shaderName, constantInfo->registerIndex.get(), tailCount - 1,
+                     shaderName, constantInfo->registerIndex.get(), tailCount - 1);
+ 
+@@ -1339,14 +1339,14 @@
+                 // pointer (the L1 cache) instead of the constant bank: same bytes, same result.
+                 if (!isPixelShader)
+                 {
+-                    println("#define {}_Rel(INDEX) select((INDEX) < {}, ((UR_CONSTANTS_UBO && !UR_REL_FROM_MEMORY) ? g_Ubo{}.v[{} + min(INDEX, {})] : vk::RawBufferLoad<float4>(g_PushConstants.{}ShaderConstants + ({} + min(INDEX, {})) * 16, 0x10)), 0.0)",
++                    println("#define {}_Rel(INDEX) select((INDEX) < {}, ((UR_CONSTANTS_UBO && !UR_REL_FROM_MEMORY) ? g_Ubo{}.v[{} + min(INDEX, {})] : UR_RAW_LOAD<float4>(g_PushConstants.{}ShaderConstants + ({} + min(INDEX, {})) * 16, 0x10)), 0.0)",
+                         constantName, tailCount, shaderName, constantInfo->registerIndex.get(), tailCount - 1,
+                         shaderName, constantInfo->registerIndex.get(), tailCount - 1);
+                 }
+             }
+             else
+             {
+-                println("#define {} (UR_CONSTANTS_UBO ? g_Ubo{}.v[{}] : vk::RawBufferLoad<float4>(g_PushConstants.{}ShaderConstants + {}, 0x10))",
++                println("#define {} (UR_CONSTANTS_UBO ? g_Ubo{}.v[{}] : UR_RAW_LOAD<float4>(g_PushConstants.{}ShaderConstants + {}, 0x10))",
+                     constantName, shaderName, constantInfo->registerIndex.get(), shaderName, constantInfo->registerIndex * 16);
+             }
+             
+@@ -1365,17 +1365,17 @@
+         {
+             for (size_t j = 0; j < std::size(TEXTURE_DIMENSIONS); j++)
+             {
+-                println("#define {}_Texture{}DescriptorIndex (UR_CONSTANTS_UBO ? UR_SHARED_UINT({}) : vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + {}))",
++                println("#define {}_Texture{}DescriptorIndex (UR_CONSTANTS_UBO ? UR_SHARED_UINT({}) : UR_RAW_LOAD<uint>(g_PushConstants.SharedConstants + {}))",
+                     constantName, TEXTURE_DIMENSIONS[j], j * 64 + constantInfo->registerIndex * 4, j * 64 + constantInfo->registerIndex * 4);
+             }
+ 
+-            println("#define {}_SamplerDescriptorIndex (UR_CONSTANTS_UBO ? UR_SHARED_UINT({}) : vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + {}))",
++            println("#define {}_SamplerDescriptorIndex (UR_CONSTANTS_UBO ? UR_SHARED_UINT({}) : UR_RAW_LOAD<uint>(g_PushConstants.SharedConstants + {}))",
+                 constantName, std::size(TEXTURE_DIMENSIONS) * 64 + constantInfo->registerIndex * 4, std::size(TEXTURE_DIMENSIONS) * 64 + constantInfo->registerIndex * 4);
+ 
+             // Size of the 2D texture in this slot (float2 at byte 288 + slot * 8 of the shared constants).
+             {
+                 const uint32_t sizeOffset = 288 + constantInfo->registerIndex * 8;
+-                println("#define {}_Texture2DSize (UR_CONSTANTS_UBO ? float2(UR_SHARED_FLOAT({}), UR_SHARED_FLOAT({})) : vk::RawBufferLoad<float2>(g_PushConstants.SharedConstants + {}))",
++                println("#define {}_Texture2DSize (UR_CONSTANTS_UBO ? float2(UR_SHARED_FLOAT({}), UR_SHARED_FLOAT({})) : UR_RAW_LOAD<float2>(g_PushConstants.SharedConstants + {}))",
+                     constantName, sizeOffset, sizeOffset + 4, sizeOffset);
+             }
+ 
+@@ -4369,8 +4369,8 @@
+         result.push_back(fmt::format("\t[branch] if ((g_SpecConstants() & {}) == {})", QUAD_BOTH, QUAD_BOTH));
+         result.push_back("\t{");
+         result.push_back(fmt::format("\t\tuint quadKept = ({}) ? 1u : 0u;", condition));
+-        result.push_back("\t\tquadKept |= QuadReadAcrossX(quadKept);");
+-        result.push_back("\t\tquadKept |= QuadReadAcrossY(quadKept);");
++        result.push_back("\t\tquadKept |= UR_QUAD_ACROSS_X(quadKept);");
++        result.push_back("\t\tquadKept |= UR_QUAD_ACROSS_Y(quadKept);");
+         result.push_back("\t\t[branch] if (quadKept != 0u)");
+         result.push_back("\t\t{");
+         appendUnits(result, [](Place place) { return place != Place::KEPT; });

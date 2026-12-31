@@ -18,12 +18,15 @@ struct Video
     static inline uint32_t s_viewportWidth;
     static inline uint32_t s_viewportHeight;
 
-    static bool CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry);
+    static bool CreateHostDevice(const char *sdlVideoDriver);
     static void WaitOnSwapChain();
     static void Present();
     static void StartPipelinePrecompilation();
     static void WaitForGPU();
     static void ComputeViewportDimensions();
+    static uint32_t SceneWidth(); // The size that the game makes its scene's targets for.
+    static uint32_t SceneHeight();
+    static int32_t FrameRateLimit(); // Pictures a second that the game is held to; 0: none.
 };
 
 struct GuestSamplerState
@@ -150,6 +153,19 @@ struct GuestBaseTexture : GuestResource
     }
 };
 
+#if defined(__SWITCH__)
+// [Switch] Round 13, SwitchPerResourceLockWait: an object's count of unlocks the render thread has not copied yet. A
+// texture or buffer made by copy or move (from a temporary) starts with none: it has sent no unlock of its own.
+struct PendingUnlockCount
+{
+    std::atomic<uint32_t> value{ 0 };
+
+    PendingUnlockCount() = default;
+    PendingUnlockCount(const PendingUnlockCount&) noexcept {}
+    PendingUnlockCount& operator=(const PendingUnlockCount&) noexcept { return *this; }
+};
+#endif
+
 // Texture/VolumeTexture
 struct GuestTexture : GuestBaseTexture
 {
@@ -170,6 +186,11 @@ struct GuestTexture : GuestBaseTexture
     bool hadSurfaceImage = false;
     // [Switch] SwitchKeepResolvesPending: the pending copy from sourceSurface was kept over a Present.
     bool pendingCarried = false;
+    // [Switch] Round 13, SwitchPerResourceLockWait: unlocks sent to the render thread that it has not copied from
+    // mappedMemory yet (a lock waits for these instead of for the previous Present's tail), and the Present count
+    // when the last one was sent (D3D thread only).
+    PendingUnlockCount pendingUnlocks;
+    uint32_t unlockSerial = 0;
 #endif
 };
 
@@ -199,6 +220,14 @@ struct GuestBuffer : GuestResource
     uint32_t guestFormat = 0;
     bool lockedReadOnly = false;
 #if defined(__SWITCH__)
+    // [Switch] Round 13, SwitchPerResourceLockWait: unlocks sent to the render thread not copied yet (see GuestTexture).
+    PendingUnlockCount pendingUnlocks;
+    uint32_t unlockSerial = 0;
+    // SwitchLeanShadowStreams: the locks for writing so far. One: what `mappedMemory` has is what every draw reads.
+    PendingUnlockCount writeLocks;
+    // draw_bounds.inl: which buffer this is, though another one was at its address before. Never 0.
+    static inline std::atomic<uint32_t> s_lastSerial{ 0 };
+    const uint32_t serial = s_lastSerial.fetch_add(1, std::memory_order_relaxed) + 1;
     // [Switch] SwitchStreamingBuffers, render thread only: the contents of this frame's last unlock
     // from the game's D3D thread, in the frame's upload ring. Draws bind that copy; the end of the
     // frame copies it into `buffer`. Valid while streamingFrame is the current streaming frame.
@@ -307,19 +336,18 @@ struct GuestShader : GuestResource
     std::unique_ptr<RenderShader> shader;
     struct ShaderCacheEntry* shaderCacheEntry = nullptr;
     ankerl::unordered_dense::map<uint32_t, std::unique_ptr<RenderShader>> linkedShaders;
-    // Vulkan: true once the SPIR-V is known to read its constants through the set 4 uniform
-    // buffers (or to read none), so draws with it do not need the push-constant pointers.
-    std::atomic<bool> constantsThroughUbo{ false };
-    // Vulkan pixel shaders: true once the SPIR-V is known not to write depth or the sample mask and
-    // to have no kill other than the alpha test, so a depth-only draw without alpha test gives the
-    // same depth without running it.
+    // Pixel shaders: true once it is known not to write depth or the sample mask and to have no kill other than the alpha
+    // test, so a depth-only draw without alpha test gives the same depth without running it.
     std::atomic<bool> removableInDepthOnlyPass{ false };
-    // Vulkan pixel shaders: bit N set when the SPIR-V reads the input at location N (TEXCOORD0-15
-    // are 0-15, COLOR0-1 16-17). All bits until the SPIR-V has been looked at: everything is read.
-    std::atomic<uint32_t> inputLocationsRead{ ~0u };
-    // Vulkan: start of the BLAKE3 of the SPIR-V, as the driver's NVK_SHADER_STATS lines print it
-    // (only filled while the GPU draw profiler is on).
-    uint32_t spirvBlake3 = 0;
+    // Pixel shaders: the input components that some variant of it reads, 4 bits a location (TEXCOORD0-15 are 0-15, COLOR0-1
+    // 16-17). All bits until the shader has been made: everything is read.
+    std::atomic<uint32_t> inputComponentsRead[3]{ ~0u, ~0u, ~0u };
+#if defined(__SWITCH__)
+    // [deko3d] The bits of specialization constants 0-3 its GLSL tests (deko3d_port::ShaderFacts).
+    uint32_t constantBits[4]{};
+    // [deko3d] Vertex shaders: the locations of the inputs it has, a bit each. 0: not known.
+    std::atomic<uint32_t> vertexInputs{ 0 };
+#endif
     // A pixel shader of the port's own (no cache entry) with no discard: the Gaussian and motion blur
     // replacements (IsExactFullScreenDraw).
     bool neverDiscards = false;

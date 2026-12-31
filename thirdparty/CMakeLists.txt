@@ -15,10 +15,6 @@ set(SDL2MIXER_OPUS OFF)
 set(SDL2MIXER_VORBIS "VORBISFILE")
 set(SDL2MIXER_WAVPACK OFF)
 
-if (CMAKE_SYSTEM_NAME MATCHES "Linux")
-    set(SDL_VULKAN_ENABLED ON CACHE BOOL "")
-endif()
-
 if (WIN32)
     set(D3D12_AGILITY_SDK_ENABLED ON CACHE BOOL "")
 endif()
@@ -68,8 +64,9 @@ else()
     add_subdirectory("${UNLEASHED_RECOMP_THIRDPARTY_ROOT}/SDL_mixer")
 endif()
 
-add_subdirectory("${UNLEASHED_RECOMP_THIRDPARTY_ROOT}/plume")
-
-if (APPLE)
-    add_subdirectory("${UNLEASHED_RECOMP_THIRDPARTY_ROOT}/MoltenVK")
+if (UNLEASHED_RECOMP_SWITCH)
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/plume-deko3d")
+else()
+    add_subdirectory("${UNLEASHED_RECOMP_THIRDPARTY_ROOT}/plume")
 endif()
+

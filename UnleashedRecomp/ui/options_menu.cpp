@@ -6,6 +6,9 @@
 #include <apu/audio.h>
 #include <gpu/imgui/imgui_common.h>
 #include <gpu/video.h>
+#include <gpu/deko3d_scene_scale.h>
+#include <gpu/lsfg/lsfg_port_keys.h>
+#include <gpu/lsfg/lsfg_status.h>
 #include <gpu/imgui/imgui_snapshot.h>
 #include <hid/hid.h>
 #include <kernel/heap.h>
@@ -1204,6 +1207,97 @@ static void DrawConfigOption(int32_t rowIndex, float yOffset, ConfigDef<T>* conf
     ResetGradient();
 }
 
+#if defined(__SWITCH__)
+// The Upscaler's and its sharpness's rows: why neither has anything to do now, nullptr where it does. By the sizes in pixels
+// (deko3d_scene_scale.h), as the renderer decides it.
+static std::string* UpscalerIsIdle()
+{
+    namespace scene_scale = deko3d_port::scene_scale;
+    const uint32_t width = Video::SceneWidth(), height = Video::SceneHeight();
+    if (scene_scale::Enlarges(width, height, Video::s_viewportWidth, Video::s_viewportHeight) ||
+        scene_scale::On(scene_scale::Effective(Config::SwitchDynamicSceneScale))) // (That may make the scene smaller at any time.)
+    {
+        return nullptr;
+    }
+    return width == Video::s_viewportWidth && height == Video::s_viewportHeight ? &Localise("Options_Desc_NotAvailableUpscaler") :
+        &Localise("Options_Desc_NotAvailableUpscalerLarger");
+}
+
+// The frame generation's options (gpu/lsfg). It is told at once when one of them has another value, and once after the menu was opened, when
+// one of them is looked at.
+static bool g_frameGenerationLookDue;
+
+static bool IsFrameGenerationOption(const IConfigDef* option)
+{
+    return option == &Config::SwitchFrameGeneration || option == &Config::SwitchLsfgNetwork || option == &Config::SwitchLsfgFlow ||
+        option == &Config::SwitchLsfgFrameSizeHandheld || option == &Config::SwitchLsfgFrameSizeDocked;
+}
+
+static void UpdateFrameGenerationOptions()
+{
+    const std::array<int32_t, 5> values =
+    {
+        int32_t(Config::SwitchFrameGeneration.Value), int32_t(Config::SwitchLsfgNetwork.Value), int32_t(Config::SwitchLsfgFlow.Value),
+        int32_t(Config::SwitchLsfgFrameSizeHandheld.Value), int32_t(Config::SwitchLsfgFrameSizeDocked.Value)
+    };
+    static std::array<int32_t, 5> s_values = values;
+
+    if (g_frameGenerationLookDue && IsFrameGenerationOption(g_selectedItem))
+    {
+        g_frameGenerationLookDue = false;
+        lsfg_port::MenuOpened();
+    }
+
+    if (values != s_values)
+    {
+        s_values = values;
+        lsfg_port::MenuChanged();
+    }
+}
+
+// Why it does not run (yet); empty: it runs, or it is off and nothing is known to be in its way.
+static std::string FrameGenerationStatus()
+{
+    namespace status = renut::gpu::lsfg_status;
+    const auto cache = status::Cache();
+
+    switch (cache.phase)
+    {
+        case status::CachePhase::kLooking:
+            return Localise("Options_Lsfg_Looking");
+
+        case status::CachePhase::kMaking:
+            return fmt::format(fmt::runtime(Localise("Options_Lsfg_Making")), cache.done, cache.total);
+
+        case status::CachePhase::kNoDll:
+        {
+            // As the player finds it on the card. (The port's own folder where the shared one is not used.)
+            std::string folder = Config::SwitchLsfgFolder;
+            if (folder.empty())
+                folder = lsfg_port::Folder() + "/lsfg";
+            if (folder.starts_with("sdmc:"))
+                folder.erase(0, 5);
+
+            return fmt::format(fmt::runtime(Localise("Options_Lsfg_NoFile")), folder);
+        }
+
+        case status::CachePhase::kFailed:
+            return fmt::format(fmt::runtime(Localise("Options_Lsfg_Failed")), cache.detail);
+
+        default:
+            break;
+    }
+
+    if (Config::SwitchFrameGeneration != EFrameGeneration::Off)
+    {
+        if (const auto error = status::GeneratorError(); !error.empty())
+            return fmt::format(fmt::runtime(Localise("Options_Lsfg_Failed")), error.substr(0, 160));
+    }
+
+    return {};
+}
+#endif
+
 static void DrawConfigOptions()
 {
     auto drawList = ImGui::GetBackgroundDrawList();
@@ -1240,6 +1334,10 @@ static void DrawConfigOptions()
             DrawConfigOption(rowCount++, yOffset, &Config::HorizontalCamera, true);
             DrawConfigOption(rowCount++, yOffset, &Config::VerticalCamera, true);
             DrawConfigOption(rowCount++, yOffset, &Config::Vibration, true);
+            DrawConfigOption(rowCount++, yOffset, &Config::VibrationStrength, Config::Vibration, &Localise("Options_Desc_NotAvailableVibration"), 0.0f, 0.5f, 1.0f);
+            DrawConfigOption(rowCount++, yOffset, &Config::LeftStickDeadzone, true, nullptr, 0.0f, 0.25f, 0.5f);
+            DrawConfigOption(rowCount++, yOffset, &Config::LeftStickAntiDeadzone, true, nullptr, 0.0f, 0.45f, 0.9f);
+            DrawConfigOption(rowCount++, yOffset, &Config::LeftStickOuterDeadzone, true, nullptr, 0.0f, 0.25f, 0.5f);
             DrawConfigOption(rowCount++, yOffset, &Config::AllowBackgroundInput, true);
             DrawConfigOption(rowCount++, yOffset, &Config::ControllerIcons, true);
             break;
@@ -1269,15 +1367,37 @@ static void DrawConfigOptions()
             DrawConfigOption(rowCount++, yOffset, &Config::Monitor, canChangeMonitor, monitorReason, 0, 0, displayCount - 1, false);
 
             DrawConfigOption(rowCount++, yOffset, &Config::AspectRatio, true);
+#if defined(__SWITCH__)
+            // SwitchSceneScale takes the Resolution Scale's place. The upscaler has work where the scene has fewer pixels than the screen.
+            DrawConfigOption(rowCount++, yOffset, &Config::ResolutionScale, !deko3d_port::scene_scale::On(
+                deko3d_port::scene_scale::Effective(Config::SwitchSceneScale)), nullptr, 0.25f, 1.0f, 2.0f);
+            DrawConfigOption(rowCount++, yOffset, &Config::SwitchSceneScale, true, nullptr, 0.5f, 0.75f, 1.0f);
+            {
+                std::string* const reason = UpscalerIsIdle();
+                const bool sharpens = Config::SwitchUpscaler == EUpscaler::MAKO || Config::SwitchUpscaler == EUpscaler::FSR1;
+                DrawConfigOption(rowCount++, yOffset, &Config::SwitchUpscaler, reason == nullptr, reason);
+                DrawConfigOption(rowCount++, yOffset, &Config::SwitchMakoSharpness, reason == nullptr && sharpens,
+                    reason != nullptr ? reason : &Localise("Options_Desc_NotAvailableSharpness"), 0.0f, 0.5f, 1.0f);
+            }
+#else
             DrawConfigOption(rowCount++, yOffset, &Config::ResolutionScale, true, nullptr, 0.25f, 1.0f, 2.0f);
+#endif
             DrawConfigOption(rowCount++, yOffset, &Config::Fullscreen, true);
             DrawConfigOption(rowCount++, yOffset, &Config::VSync, true);
-#if defined(__SWITCH__)
-            DrawConfigOption(rowCount++, yOffset, &Config::FrameGeneration, true);
-#endif
             DrawConfigOption(rowCount++, yOffset, &Config::FPS, true, nullptr, FPS_MIN, 120, FPS_MAX);
+#if defined(__SWITCH__)
+            DrawConfigOption(rowCount++, yOffset, &Config::SwitchFrameGeneration, true);
+            DrawConfigOption(rowCount++, yOffset, &Config::SwitchLsfgNetwork, true);
+            DrawConfigOption(rowCount++, yOffset, &Config::SwitchLsfgFlow, true);
+            DrawConfigOption(rowCount++, yOffset, &Config::SwitchLsfgFrameSizeHandheld, true);
+            DrawConfigOption(rowCount++, yOffset, &Config::SwitchLsfgFrameSizeDocked, true);
+            UpdateFrameGenerationOptions();
+#endif
             DrawConfigOption(rowCount++, yOffset, &Config::Brightness, true);
             DrawConfigOption(rowCount++, yOffset, &Config::AntiAliasing, Config::AntiAliasing.InaccessibleValues.size() != 3, &Localise("Options_Desc_NotAvailableHardware"));
+#if defined(__SWITCH__)
+            DrawConfigOption(rowCount++, yOffset, &Config::SwitchPostAntiAliasing, true);
+#endif
             DrawConfigOption(rowCount++, yOffset, &Config::TransparencyAntiAliasing, Config::AntiAliasing != EAntiAliasing::None, &Localise("Options_Desc_NotAvailableMSAA"));
             DrawConfigOption(rowCount++, yOffset, &Config::ShadowResolution, true);
             DrawConfigOption(rowCount++, yOffset, &Config::GITextureFiltering, true);
@@ -1502,11 +1622,35 @@ static void DrawInfoPanel(ImVec2 infoMin, ImVec2 infoMax)
 
                 desc = buf;
             }
+#if defined(__SWITCH__)
+            else if (g_selectedItem == &Config::SwitchSceneScale)
+            {
+                namespace scene_scale = deko3d_port::scene_scale;
+                const float scale = scene_scale::Effective(Config::SwitchSceneScale);
+                const auto side = [&](uint32_t screen)
+                    {
+                        return scene_scale::On(scale) ? scene_scale::Side(screen, scale) : scene_scale::OptionSide(screen, Config::ResolutionScale);
+                    };
+                desc += fmt::format("\n\n{}x{}", side(Video::s_viewportWidth), side(Video::s_viewportHeight));
+            }
+            else if (g_selectedItem == &Config::SwitchUpscaler)
+            {
+                desc += fmt::format("\n\n{}x{} > {}x{}", Video::SceneWidth(), Video::SceneHeight(), Video::s_viewportWidth, Video::s_viewportHeight);
+            }
+#endif
 
             const auto& valueDescription = g_selectedItem->GetValueDescription(Config::Language);
 
             if (!valueDescription.empty())
                 desc += "\n\n" + valueDescription;
+
+#if defined(__SWITCH__)
+            if (IsFrameGenerationOption(g_selectedItem))
+            {
+                if (const auto status = FrameGenerationStatus(); !status.empty())
+                    desc = status + "\n\n" + desc;
+            }
+#endif
         }
 
         clipRectMin = { clipRectMin.x, thumbnailMax.y };
@@ -1655,6 +1799,10 @@ static void DrawInfoPanel(ImVec2 infoMin, ImVec2 infoMax)
 static void SetOptionsMenuVisible(bool isVisible)
 {
     OptionsMenu::s_isVisible = isVisible;
+#if defined(__SWITCH__)
+    lsfg_port::g_menuOpen.store(isVisible, std::memory_order_relaxed);
+    g_frameGenerationLookDue = isVisible;
+#endif
     *SWA::SGlobals::ms_IsRenderHud = !isVisible;
 }
 

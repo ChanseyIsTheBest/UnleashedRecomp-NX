@@ -166,6 +166,58 @@ std::unordered_map<std::string_view, std::unordered_map<ELanguage, std::string>>
         }
     },
     {
+        // Notes: below the description of the frame generation options (the Switch build's), while it cannot run. It looks for its files.
+        // Japanese Notes: This localization should include furigana.
+        "Options_Lsfg_Looking",
+        {
+            { ELanguage::English,  "LSFG: looking for its shaders..." },
+            { ELanguage::Japanese, "LSFG: シェーダーを\u200B[確認:かくにん]しています" },
+            { ELanguage::German,   "LSFG: Shader werden gesucht..." },
+            { ELanguage::French,   "LSFG : recherche des shaders..." },
+            { ELanguage::Spanish,  "LSFG: buscando los shaders..." },
+            { ELanguage::Italian,  "LSFG: ricerca degli shader..." }
+        }
+    },
+    {
+        // Notes: below the description of the frame generation options (the Switch build's), while it cannot run. It makes its shaders: how many of how many.
+        // Japanese Notes: This localization should include furigana.
+        "Options_Lsfg_Making",
+        {
+            { ELanguage::English,  "LSFG: making its shaders, {} of {}. This is fastest while this menu is open." },
+            { ELanguage::Japanese, "LSFG: シェーダーを\u200B[作成:さくせい]しています ({}/{})\n\nこの\u200Bメニューの\u200B[表示中:ひょうじちゅう]が\u200B[最:もっと]も\u200B[速:はや]く\u200Bなります" },
+            { ELanguage::German,   "LSFG: Shader werden erstellt, {} von {}. Am schnellsten, solange dieses Menü offen ist." },
+            { ELanguage::French,   "LSFG : création des shaders, {} sur {}. Plus rapide quand ce menu est ouvert." },
+            { ELanguage::Spanish,  "LSFG: creando los shaders, {} de {}. Más rápido con este menú abierto." },
+            { ELanguage::Italian,  "LSFG: creazione degli shader, {} di {}. Più veloce con questo menu aperto." }
+        }
+    },
+    {
+        // Notes: below the description of the frame generation options (the Switch build's), while it cannot run. Its files are missing: the folder on the SD card.
+        // Japanese Notes: This localization should include furigana.
+        "Options_Lsfg_NoFile",
+        {
+            { ELanguage::English,  "LSFG cannot run: it has no shaders. Put your own Lossless.dll into the folder {} on the SD card." },
+            { ELanguage::Japanese, "LSFGを\u200B[使用:しよう]できません。\u200Bシェーダーが\u200Bありません。\u200B[自分:じぶん]の\u200BLossless.dllを\u200BSDカードの\u200B{} \u200Bフォルダーに\u200B[入:い]れてください" },
+            { ELanguage::German,   "LSFG kann nicht laufen: es fehlen Shader. Lege deine eigene Lossless.dll in den Ordner {} auf der SD-Karte." },
+            { ELanguage::French,   "LSFG ne peut pas fonctionner : il manque les shaders. Placez votre propre Lossless.dll dans le dossier {} de la carte SD." },
+            { ELanguage::Spanish,  "LSFG no puede funcionar: faltan los shaders. Pon tu propia Lossless.dll en la carpeta {} de la tarjeta SD." },
+            { ELanguage::Italian,  "LSFG non può funzionare: mancano gli shader. Metti la tua Lossless.dll nella cartella {} della scheda SD." }
+        }
+    },
+    {
+        // Notes: below the description of the frame generation options (the Switch build's), while it cannot run. The reason, in English.
+        // Japanese Notes: This localization should include furigana.
+        "Options_Lsfg_Failed",
+        {
+            { ELanguage::English,  "LSFG cannot run: {}" },
+            { ELanguage::Japanese, "LSFGを\u200B[使用:しよう]できません: {}" },
+            { ELanguage::German,   "LSFG kann nicht laufen: {}" },
+            { ELanguage::French,   "LSFG ne peut pas fonctionner : {}" },
+            { ELanguage::Spanish,  "LSFG no puede funcionar: {}" },
+            { ELanguage::Italian,  "LSFG non può funzionare: {}" }
+        }
+    },
+    {
         // Notes: currently the description for Monitor when in fullscreen.
         // Japanese Notes: This localization should include furigana.
         "Options_Desc_NotAvailableWindowed",
@@ -192,6 +244,45 @@ std::unordered_map<std::string_view, std::unordered_map<ELanguage, std::string>>
         }
     },
     {
+        // Notes: description for Upscaler and Upscaler Sharpness when the scene has the screen's size.
+        // Japanese Notes: This localization should include furigana.
+        "Options_Desc_NotAvailableUpscaler",
+        {
+            { ELanguage::English,    "The scene has the screen's resolution: nothing is enlarged." },
+            { ELanguage::Japanese,   "シーンは\u200B[画面:がめん]と\u200B[同:おな]じ\u200B[解像度:かいぞうど]です\n\nアップスケーラーは\u200B[使用:しよう]されません" },
+            { ELanguage::German,     "Die Szene hat die Auflösung des Bildschirms: Es wird nichts vergrößert." },
+            { ELanguage::French,     "La scène a la résolution de l'écran : rien n'est agrandi." },
+            { ELanguage::Spanish,    "La escena tiene la resolución de la pantalla: no se amplía nada." },
+            { ELanguage::Italian,    "La scena ha la risoluzione dello schermo: non viene ingrandito nulla." }
+        }
+    },
+    {
+        // Notes: the same when the scene is larger than the screen (Resolution Scale above 100%).
+        // Japanese Notes: This localization should include furigana.
+        "Options_Desc_NotAvailableUpscalerLarger",
+        {
+            { ELanguage::English,    "The scene has a higher resolution than the screen: it is made smaller, not enlarged." },
+            { ELanguage::Japanese,   "シーンの\u200B[解像度:かいぞうど]が\u200B[画面:がめん]より\u200B[高:たか]いため、アップスケーラーは\u200B[使用:しよう]されません" },
+            { ELanguage::German,     "Die Szene hat eine höhere Auflösung als der Bildschirm: Sie wird verkleinert, nicht vergrößert." },
+            { ELanguage::French,     "La scène a une résolution supérieure à celle de l'écran : elle est réduite, pas agrandie." },
+            { ELanguage::Spanish,    "La escena tiene más resolución que la pantalla: se reduce, no se amplía." },
+            { ELanguage::Italian,    "La scena ha una risoluzione più alta dello schermo: viene rimpicciolita, non ingrandita." }
+        }
+    },
+    {
+        // Notes: description for Upscaler Sharpness when the Upscaler is Nearest or Bilinear.
+        // Japanese Notes: This localization should include furigana.
+        "Options_Desc_NotAvailableSharpness",
+        {
+            { ELanguage::English,    "This option is only available with MAKO or FSR 1 as the Upscaler." },
+            { ELanguage::Japanese,   "この\u200Bオプションは\u200BMAKOか\u200BFSR 1で\u200B[使用:しよう]できます" },
+            { ELanguage::German,     "Diese Option ist nur mit MAKO oder FSR 1 als Hochskalierung verfügbar." },
+            { ELanguage::French,     "Cette option n'est disponible qu'avec MAKO ou FSR 1 pour la mise à l'échelle." },
+            { ELanguage::Spanish,    "Esta opción solo está disponible con MAKO o FSR 1 como escalador." },
+            { ELanguage::Italian,    "Questa opzione è disponibile solo con MAKO o FSR 1 come upscaler." }
+        }
+    },
+    {
         // Notes: description for Transparency Anti-Aliasing when MSAA is disabled.
         // Japanese Notes: This localization should include furigana.
         "Options_Desc_NotAvailableMSAA",
@@ -202,6 +293,19 @@ std::unordered_map<std::string_view, std::unordered_map<ELanguage, std::string>>
             { ELanguage::French,   "Cette option n'est pas disponible sans MSAA." },
             { ELanguage::Spanish,  "Esta opción no está disponible sin MSAA." },
             { ELanguage::Italian,  "Questa opzione non è disponibile senza MSAA." }
+        }
+    },
+    {
+        // Notes: description for Vibration Strength when Vibration is off.
+        // Japanese Notes: This localization should include furigana.
+        "Options_Desc_NotAvailableVibration",
+        {
+            { ELanguage::English,  "This option is not available without Vibration." },
+            { ELanguage::Japanese, "この\u200Bオプションは\u200B[振動:しんどう]なしで\u200B[変更:へんこう]\u200Bできません" },
+            { ELanguage::German,   "Diese Option ist ohne Vibration nicht verfügbar." },
+            { ELanguage::French,   "Cette option n'est pas disponible sans les vibrations." },
+            { ELanguage::Spanish,  "Esta opción no está disponible sin la vibración." },
+            { ELanguage::Italian,  "Questa opzione non è disponibile senza la vibrazione." }
         }
     },
     {
@@ -684,12 +788,12 @@ std::unordered_map<std::string_view, std::unordered_map<ELanguage, std::string>>
     {
         "Video_BackendError",
         {
-            { ELanguage::English,  "Unable to create a D3D12 (Windows) or Vulkan backend.\n\nPlease make sure that:\n\n- Your system meets the minimum requirements.\n- Your GPU drivers are up to date.\n- Your operating system is on the latest version available." },
-            { ELanguage::Japanese, "D3D12 (Windows)または\nVulkanバックエンドを作成できません\n\n次の点を確認してください：\n\n※システムが最小要件を満たしている\n※GPUドライバーが最新である\n※オペレーティングシステムが最新バージョンである" },
-            { ELanguage::German,   "Es ist nicht möglich, ein D3D12 (Windows) oder Vulkan-Backend zu erstellen.\n\nBitte stelle sicher, dass:\n\n- Dein System die Mindestanforderungen erfüllt.\n- Deine GPU-Treiber auf dem neuesten Stand sind.\n- Dein Betriebssystem auf der neuesten verfügbaren Version ist." },
-            { ELanguage::French,   "Impossible de créer un backend D3D12 (Windows) ou Vulkan.\n\nVeuillez vous assurer que :\n\n- Votre système répond aux critères minimums requis.\n- Les pilotes de votre processeur graphique sont à jour.\n- Votre système d'exploitation est à jour." },
-            { ELanguage::Spanish,  "No se puede crear un entorno de D3D12 (Windows) o de Vulkan.\n\nPor favor, asegúrate de que:\n\n- Tu equipo cumple con los requisitos mínimos.\n- Los drivers de tu tarjeta gráfica están actualizados.\n- Tu sistema operativo está actualizado a la última versión.\n" },
-            { ELanguage::Italian,  "Impossibile creare un backend D3D12 (Windows) o Vulkan.\n\nAssicurati che:\n\n- Il tuo sistema soddisfi i requisiti minimi.\n- I driver della scheda grafica siano aggiornati.\n- Il tuo sistema operativo sia aggiornato." }
+            { ELanguage::English,  "Unable to create a D3D12 backend.\n\nPlease make sure that:\n\n- Your system meets the minimum requirements.\n- Your GPU drivers are up to date.\n- Your operating system is on the latest version available." },
+            { ELanguage::Japanese, "D3D12バックエンドを作成できません\n\n次の点を確認してください：\n\n※システムが最小要件を満たしている\n※GPUドライバーが最新である\n※オペレーティングシステムが最新バージョンである" },
+            { ELanguage::German,   "Es ist nicht möglich, ein D3D12-Backend zu erstellen.\n\nBitte stelle sicher, dass:\n\n- Dein System die Mindestanforderungen erfüllt.\n- Deine GPU-Treiber auf dem neuesten Stand sind.\n- Dein Betriebssystem auf der neuesten verfügbaren Version ist." },
+            { ELanguage::French,   "Impossible de créer un backend D3D12.\n\nVeuillez vous assurer que :\n\n- Votre système répond aux critères minimums requis.\n- Les pilotes de votre processeur graphique sont à jour.\n- Votre système d'exploitation est à jour." },
+            { ELanguage::Spanish,  "No se puede crear un entorno de D3D12.\n\nPor favor, asegúrate de que:\n\n- Tu equipo cumple con los requisitos mínimos.\n- Los drivers de tu tarjeta gráfica están actualizados.\n- Tu sistema operativo está actualizado a la última versión.\n" },
+            { ELanguage::Italian,  "Impossibile creare un backend D3D12.\n\nAssicurati che:\n\n- Il tuo sistema soddisfi i requisiti minimi.\n- I driver della scheda grafica siano aggiornati.\n- Il tuo sistema operativo sia aggiornato." }
         }
     },
     {

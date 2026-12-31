@@ -270,7 +270,7 @@ std::enable_if_t<(I < sizeof...(TArgs)), void> _translate_args_to_guest(PPCConte
 }
 
 template<auto Func>
-PPC_FUNC(HostToGuestFunction)
+void HostToGuestFunction(PPCContext& __restrict ctx, uint8_t* base) // (not PPC_FUNC: that is a C name with the base's generated code)
 {
     using ret_t = decltype(std::apply(Func, function_args(Func)));
 
@@ -317,6 +317,9 @@ T GuestToHostFunction(const TFunction& func, TArgs&&... argv)
     newCtx.r1 = currentCtx.r1;
     newCtx.r13 = currentCtx.r13;
     newCtx.fpscr = currentCtx.fpscr;
+#ifdef UNLEASHED_RECOMP_PREDICTOR
+    newCtx.trail = currentCtx.trail;
+#endif
 
     _translate_args_to_guest(newCtx, g_memory.base, args);
 
@@ -328,6 +331,9 @@ T GuestToHostFunction(const TFunction& func, TArgs&&... argv)
         g_memory.FindFunction(func)(newCtx, g_memory.base);
 
     currentCtx.fpscr = newCtx.fpscr;
+#ifdef UNLEASHED_RECOMP_PREDICTOR
+    currentCtx.trail = newCtx.trail;
+#endif
     SetPPCContext(currentCtx);
 
     if constexpr (std::is_pointer_v<T>)

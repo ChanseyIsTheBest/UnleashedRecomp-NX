@@ -2,10 +2,14 @@
 #include <api/SWA.h>
 #include <apu/audio.h>
 #include <gpu/video.h>
+#if defined(__SWITCH__)
+#include <gpu/lsfg/lsfg_port_keys.h>
+#endif
 #include <install/installer.h>
 #include <kernel/function.h>
 #include <os/logger.h>
 #include <os/process.h>
+#include <os/switch_pgo.h>
 #include <patches/audio_patches.h>
 #include <patches/inspire_patches.h>
 #include <ui/game_window.h>
@@ -24,6 +28,11 @@ void App::Restart(std::vector<std::string> restartArgs)
 void App::Exit()
 {
     Config::Save();
+
+#if defined(__SWITCH__)
+    lsfg_port::ProgramEnds();
+    os::switch_pgo::DumpNow(); // (the instrumented build only)
+#endif
 
 #ifdef _WIN32
     timeEndPeriod(1);
@@ -55,9 +64,9 @@ PPC_FUNC(sub_822C1130)
     Video::WaitOnSwapChain();
 
     // Correct small delta time errors.
-    if (Config::FPS >= FPS_MIN && Config::FPS < FPS_MAX)
+    if (const int32_t frameRateLimit = Video::FrameRateLimit(); frameRateLimit != 0)
     {
-        double targetDeltaTime = 1.0 / Config::FPS;
+        double targetDeltaTime = 1.0 / frameRateLimit;
 
         if (abs(ctx.f1.f64 - targetDeltaTime) < 0.00001)
             ctx.f1.f64 = targetDeltaTime;

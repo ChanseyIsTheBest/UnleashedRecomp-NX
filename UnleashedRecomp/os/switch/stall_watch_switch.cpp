@@ -7,7 +7,9 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <string>
+#include <kernel/io/file_system.h>
 
 // See os/switch_stall_watch.h. Adapted from the watchdog of battd_nx (source/diag.c): threads are only
 // paused to read their registers and copy the top of their stack, and resumed before anything is formatted,
@@ -21,6 +23,7 @@ namespace
     constexpr uint64_t REDUMP_NS = 2'000'000'000ull;
     constexpr uint64_t HITCH_NS = 100'000'000ull;          // a frame slower than this is a hitch
     constexpr uint64_t HITCH_REPORT_NS = 1'000'000'000ull; // hitches are summed up at most once a second
+    constexpr uint64_t LOADING_REDUMP_NS = 10'000'000'000ull;
     constexpr int MAX_DUMPS_PER_STALL = 5;
     constexpr size_t MAX_THREADS = 64;
     constexpr size_t STACK_COPY_BYTES = 16384;
@@ -31,11 +34,14 @@ namespace
     std::atomic<uint64_t> g_frames{ 0 };
     std::atomic<uint32_t> g_hitches{ 0 };
     std::atomic<uint64_t> g_longestHitchTicks{ 0 };
-    uint64_t g_thresholdTicks = 0;
+    std::atomic<uint64_t> g_loadingSinceTick{ 0 }; // 0: no loading screen
+    uint64_t g_thresholdTicks = 0;                 // 0: off
+    uint64_t g_loadingThresholdTicks = 0;          // 0: off
     uint64_t g_hitchTicks = 0;
     void (*g_reporter)(std::string&) = nullptr;
     Thread g_thread;
     bool g_started = false;
+    std::atomic<bool> g_reported{ false }; // a report was begun (the thread shaker ends then)
 
     uint64_t g_base = 0;
     uint64_t g_size = 0;
@@ -170,8 +176,12 @@ namespace
         out += text;
     }
 
-    void Dump(int episode, int dump, uint64_t now, uint64_t lastFrame)
+    void Dump(int episode, int dump, uint64_t now, uint64_t since, const char* what)
     {
+        // (The thread shaker holds a thread for 20 ms at most.)
+        if (!g_reported.exchange(true))
+            svcSleepThread(50'000'000);
+
         const size_t count = os::switch_cpu_profiler::CopyThreads(g_threads, MAX_THREADS);
         CaptureThreads(count);
 
@@ -179,9 +189,9 @@ namespace
         std::string out;
         out.reserve(16384);
         char line[256];
-        snprintf(line, sizeof(line), "[stall] #%d dump %d: no frame for %.1f s (%llu frames so far); module base 0x%llx; "
+        snprintf(line, sizeof(line), "[stall] #%d dump %d: %s for %.1f s (%llu frames so far); module base 0x%llx; "
             "run tools/switch-cpu-profile.py on this log to name the offsets\n",
-            episode, dump, double(armTicksToNs(now - lastFrame)) / 1e9, (unsigned long long)g_frames.load(std::memory_order_relaxed),
+            episode, dump, what, double(armTicksToNs(now - since)) / 1e9, (unsigned long long)g_frames.load(std::memory_order_relaxed),
             (unsigned long long)g_base);
         out += line;
 
@@ -191,6 +201,10 @@ namespace
             g_reporter(out);
             out += '\n';
         }
+
+        // A loader waits for ever when it asks again and again for a file that is not there.
+        if (const std::string failed = FileSystem::DescribeFailedOpens(); !failed.empty())
+            out += "[stall]   files that could not be opened, the latest last: " + failed + '\n';
 
         for (size_t i = 0; i < count; i++)
         {
@@ -274,6 +288,9 @@ namespace
         uint64_t lastDump = 0;
         uint64_t stallStart = 0;
         uint64_t lastHitchReport = 0;
+        uint64_t loadingReported = 0; // the loading screen (its start) the reports below are about
+        int loadingDumps = 0;
+        uint64_t lastLoadingDump = 0;
 
         while (true)
         {
@@ -301,6 +318,29 @@ namespace
                 }
                 lastHitchReport = now;
             }
+
+            const uint64_t loadingSince = g_loadingSinceTick.load(std::memory_order_acquire);
+            if (g_loadingThresholdTicks != 0 && loadingSince != 0 && now > loadingSince &&
+                now - loadingSince >= g_loadingThresholdTicks)
+            {
+                if (loadingReported != loadingSince)
+                {
+                    loadingReported = loadingSince;
+                    loadingDumps = 0;
+                    episode++;
+                }
+
+                if (loadingDumps < MAX_DUMPS_PER_STALL &&
+                    (loadingDumps == 0 || now - lastLoadingDump >= armNsToTicks(LOADING_REDUMP_NS)))
+                {
+                    Dump(episode, ++loadingDumps, now, loadingSince, "a loading screen");
+                    lastLoadingDump = armGetSystemTick();
+                }
+            }
+
+            if (g_thresholdTicks == 0)
+                continue;
+
             if (now - lastFrame >= g_thresholdTicks)
             {
                 if (!stalled)
@@ -313,7 +353,7 @@ namespace
 
                 if (dumps < MAX_DUMPS_PER_STALL && (dumps == 0 || now - lastDump >= armNsToTicks(REDUMP_NS)))
                 {
-                    Dump(episode, ++dumps, now, lastFrame);
+                    Dump(episode, ++dumps, now, lastFrame, "no frame");
                     lastDump = armGetSystemTick();
                 }
             }
@@ -329,14 +369,15 @@ namespace
     }
 }
 
-void os::switch_stall_watch::Start(double seconds)
+void os::switch_stall_watch::Start(double seconds, double loadingSeconds)
 {
-    if (g_started || seconds <= 0.0)
+    if (g_started || (seconds <= 0.0 && loadingSeconds <= 0.0))
         return;
 
     g_base = os::switch_cpu_profiler::ModuleBase();
     g_size = os::switch_cpu_profiler::ModuleSize();
-    g_thresholdTicks = armNsToTicks(uint64_t(seconds * 1e9));
+    g_thresholdTicks = armNsToTicks(uint64_t(std::max(seconds, 0.0) * 1e9));
+    g_loadingThresholdTicks = armNsToTicks(uint64_t(std::max(loadingSeconds, 0.0) * 1e9));
     g_hitchTicks = armNsToTicks(HITCH_NS);
 
     // Above the game's threads (0x1C-0x3B), like the CPU sampler, so a busy thread cannot hide the stall; it
@@ -347,13 +388,13 @@ void os::switch_stall_watch::Start(double seconds)
         if (R_SUCCEEDED(threadStart(&g_thread)))
         {
             g_started = true;
-            fprintf(stderr, "Stall watchdog: thread dumps after %.1f s without a frame, frames over %llu ms counted\n",
-                seconds, (unsigned long long)(HITCH_NS / 1'000'000ull));
+            fprintf(stderr, "Stall watchdog: thread dumps after %.1f s without a frame and %.1f s of a loading screen "
+                "(0: off), frames over %llu ms counted\n", seconds, loadingSeconds, (unsigned long long)(HITCH_NS / 1'000'000ull));
         }
     }
 }
 
-void os::switch_stall_watch::OnFrame()
+void os::switch_stall_watch::OnFrame(bool loading)
 {
     if (!g_started)
     {
@@ -374,7 +415,16 @@ void os::switch_stall_watch::OnFrame()
 
     // Only this thread writes these two.
     g_frames.store(g_frames.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+    if (!loading)
+        g_loadingSinceTick.store(0, std::memory_order_release);
+    else if (g_loadingSinceTick.load(std::memory_order_relaxed) == 0)
+        g_loadingSinceTick.store(now, std::memory_order_release);
     g_lastFrameTick.store(now, std::memory_order_release);
+}
+
+bool os::switch_stall_watch::HasReported()
+{
+    return g_reported.load(std::memory_order_acquire);
 }
 
 uint64_t os::switch_stall_watch::FrameCount()

@@ -1,7 +1,6 @@
 project("UnleashedRecomp")
 
 if (UNLEASHED_RECOMP_SWITCH)
-    option(UNLEASHED_RECOMP_SWITCH_USE_PREGENERATED_APP_SHADERS "Use pre-generated SPIR-V headers for built-in app shaders." OFF)
 endif()
 
 if (WIN32)
@@ -84,6 +83,7 @@ set(UNLEASHED_RECOMP_KERNEL_CXX_SOURCES
     "kernel/xdm.cpp"
     "kernel/heap.cpp"
     "kernel/memory.cpp"
+    "kernel/base_rules_check.cpp"
     "kernel/xam.cpp"
     "kernel/io/file_system.cpp"
 )
@@ -97,12 +97,14 @@ if (UNLEASHED_RECOMP_SWITCH)
     set(UNLEASHED_RECOMP_OS_CXX_SOURCES
         "os/switch/logger_switch.cpp"
         "os/switch/media_switch.cpp"
-        "os/switch/nvk_switch_stubs.c"
+        "os/switch/egl_switch_stubs.c"
         "os/switch/perf_switch.cpp"
         "os/switch/overlay_switch.cpp"
         "os/switch/pgo_switch.cpp"
         "os/switch/cpu_profiler_switch.cpp"
         "os/switch/stall_watch_switch.cpp"
+        "os/switch/thread_shaker_switch.cpp"
+        "os/switch/memory_trail_switch.cpp"
         "os/switch/crash_switch.cpp"
         "os/switch/lzx_switch.cpp"
         "os/switch/process_switch.cpp"
@@ -110,9 +112,16 @@ if (UNLEASHED_RECOMP_SWITCH)
         "os/switch/user_switch.cpp"
         "os/switch/version_switch.cpp"
     )
-    set_source_files_properties("os/switch/nvk_switch_stubs.c" PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+    set_source_files_properties("os/switch/egl_switch_stubs.c" PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+    list(APPEND UNLEASHED_RECOMP_OS_CXX_SOURCES "gpu/deko3d_port.cpp" "gpu/deko3d_cmaa2.cpp" "gpu/deko3d_upscale.cpp" "gpu/deko3d_smooth.cpp"
+        "gpu/deko3d_fsr3.cpp")
+    if (UNLEASHED_RECOMP_SWITCH_EXTERNAL_SHADERS)
+        list(APPEND UNLEASHED_RECOMP_OS_CXX_SOURCES "gpu/shader_file.cpp" "os/switch/message_switch.cpp")
+        set_source_files_properties("gpu/shader_file.cpp" "os/switch/message_switch.cpp" PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+    endif()
     # Includes <switch.h>, whose type names collide with parts of stdafx.h.
-    set_source_files_properties("os/switch/perf_switch.cpp" "os/switch/overlay_switch.cpp" "os/switch/pgo_switch.cpp" "os/switch/cpu_profiler_switch.cpp" "os/switch/stall_watch_switch.cpp" "os/switch/crash_switch.cpp" PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+    set_source_files_properties("os/switch/perf_switch.cpp" "os/switch/overlay_switch.cpp" "os/switch/pgo_switch.cpp" "os/switch/cpu_profiler_switch.cpp" "os/switch/stall_watch_switch.cpp" "os/switch/thread_shaker_switch.cpp" "os/switch/memory_trail_switch.cpp" "os/switch/crash_switch.cpp" PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+    set_source_files_properties("os/switch/memory_trail_switch.cpp" PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/os/switch/renut")
 elseif (WIN32)
     set(UNLEASHED_RECOMP_OS_CXX_SOURCES
         "os/win32/logger_win32.cpp"
@@ -141,6 +150,8 @@ endif()
 
 set(UNLEASHED_RECOMP_CPU_CXX_SOURCES
     "cpu/guest_thread.cpp"
+    "cpu/miss_trace.cpp"
+    "cpu/base_code.cpp"
 )
 
 set(UNLEASHED_RECOMP_GPU_CXX_SOURCES
@@ -158,6 +169,7 @@ set(UNLEASHED_RECOMP_APU_CXX_SOURCES
 
 set(UNLEASHED_RECOMP_HID_CXX_SOURCES
     "hid/hid.cpp"
+    "hid/input_script.cpp"
 )
 if (UNLEASHED_RECOMP_SWITCH)
     list(APPEND UNLEASHED_RECOMP_HID_CXX_SOURCES
@@ -182,11 +194,25 @@ set(UNLEASHED_RECOMP_PATCHES_CXX_SOURCES
     "patches/input_patches.cpp"
     "patches/inspire_patches.cpp"
     "patches/misc_patches.cpp"
+    "patches/movie_hevc_patches.cpp"
+    "patches/message_dispatch.cpp"
+    "patches/native_hot_patches.cpp"
+    "patches/native_r15.cpp"
+    "patches/native_r15_pool.cpp"
+    "patches/native_r15_material.cpp"
+    "patches/native_r15_localized.cpp"
+    "patches/audio_dsp_patches.cpp"
     "patches/object_patches.cpp"
     "patches/player_patches.cpp"
     "patches/resident_patches.cpp"
+    "patches/sound_opus_patches.cpp"
     "patches/video_patches.cpp"
 )
+
+if (UNLEASHED_RECOMP_SWITCH AND UNLEASHED_RECOMP_SWITCH_BASE_CODE)
+    # Both are this port's earlier machine copies and nothing else: the base's copies stand for the same functions.
+    list(REMOVE_ITEM UNLEASHED_RECOMP_PATCHES_CXX_SOURCES "patches/native_r15_localized.cpp" "patches/audio_dsp_patches.cpp")
+endif()
 
 set(UNLEASHED_RECOMP_UI_CXX_SOURCES
     "ui/achievement_menu.cpp"
@@ -232,6 +258,20 @@ set(UNLEASHED_RECOMP_MOD_CXX_SOURCES
     "mod/mod_loader.cpp"
 )
 
+# The smaller game files (docs/SWITCH-DEKO3D.md, "Smaller game files"): their readers know nothing of the game, so that tools/media can
+# test them on a PC. media/base has what the readers taken from the renut ultimate base ask of its SDK.
+set(UNLEASHED_RECOMP_MEDIA_CXX_SOURCES
+    "media/archive_file.cpp"
+    "media/common.cpp"
+    "media/lz4_blocks.cpp"
+    "media/movie_file.cpp"
+    "media/sound_file.cpp"
+    "media/sound_player.cpp"
+    "media/stand_in.cpp"
+)
+set_source_files_properties(${UNLEASHED_RECOMP_MEDIA_CXX_SOURCES} PROPERTIES SKIP_PRECOMPILE_HEADERS ON
+    INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/media/base")
+
 set(UNLEASHED_RECOMP_THIRDPARTY_SOURCES
     "${UNLEASHED_RECOMP_THIRDPARTY_ROOT}/imgui/backends/imgui_impl_sdl2.cpp"
     "${UNLEASHED_RECOMP_THIRDPARTY_ROOT}/imgui/imgui.cpp"
@@ -242,7 +282,6 @@ set(UNLEASHED_RECOMP_THIRDPARTY_SOURCES
     "${UNLEASHED_RECOMP_THIRDPARTY_ROOT}/implot/implot.cpp"
     "${UNLEASHED_RECOMP_THIRDPARTY_ROOT}/implot/implot_demo.cpp"
     "${UNLEASHED_RECOMP_THIRDPARTY_ROOT}/implot/implot_items.cpp"
-    "${UNLEASHED_RECOMP_TOOLS_ROOT}/XenosRecomp/thirdparty/smol-v/source/smolv.cpp"
 )
 
 set(UNLEASHED_RECOMP_THIRDPARTY_INCLUDES
@@ -255,7 +294,6 @@ set(UNLEASHED_RECOMP_THIRDPARTY_INCLUDES
     "${UNLEASHED_RECOMP_THIRDPARTY_ROOT}/stb"
     "${UNLEASHED_RECOMP_THIRDPARTY_ROOT}/unordered_dense/include"
     "${UNLEASHED_RECOMP_TOOLS_ROOT}/bc_diff"
-    "${UNLEASHED_RECOMP_TOOLS_ROOT}/XenosRecomp/thirdparty/smol-v/source"
 )
 
 set_source_files_properties(${UNLEASHED_RECOMP_THIRDPARTY_SOURCES} PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
@@ -282,6 +320,7 @@ set(UNLEASHED_RECOMP_CXX_SOURCES
     ${UNLEASHED_RECOMP_INSTALL_CXX_SOURCES}
     ${UNLEASHED_RECOMP_USER_CXX_SOURCES}
     ${UNLEASHED_RECOMP_MOD_CXX_SOURCES}
+    ${UNLEASHED_RECOMP_MEDIA_CXX_SOURCES}
     ${UNLEASHED_RECOMP_THIRDPARTY_SOURCES}
 )
 
@@ -355,32 +394,6 @@ elseif (APPLE)
         MACOSX_BUNDLE_ICON_FILE "game_icon.icns"
     )
 
-    # Linking with MoltenVK directly would prevent using the system Vulkan loader to load with debug layers.
-    # Instead, copy the MoltenVK dylib to the app bundle along with an ICD file for the loader to find it.
-    # In the event the loader is not installed, the MoltenVK dylib can still be picked up directly in the app bundle.
-    set(MVK_BUNDLED_PATH "Resources/vulkan/icd.d")
-    set(MVK_DST "${CMAKE_CURRENT_BINARY_DIR}/Unleashed Recompiled.app/Contents/${MVK_BUNDLED_PATH}")
-    set_property(TARGET UnleashedRecomp APPEND PROPERTY BUILD_RPATH "@executable_path/../${MVK_BUNDLED_PATH}")
-
-    set(MVK_ICD_SRC "${UNLEASHED_RECOMP_THIRDPARTY_ROOT}/MoltenVK/MoltenVK/MoltenVK/icd/MoltenVK_icd.json")
-    set(MVK_ICD_DST "${MVK_DST}/MoltenVK_icd.json")
-    set(MVK_DYLIB_SRC "${CMAKE_BINARY_DIR}/thirdparty/MoltenVK/libMoltenVK.dylib")
-    set(MVK_DYLIB_DST "${MVK_DST}/libMoltenVK.dylib")
-
-    add_custom_command(
-        OUTPUT ${MVK_DST}
-        COMMAND ${CMAKE_COMMAND} -E make_directory ${MVK_DST})
-    add_custom_command(
-        OUTPUT ${MVK_ICD_DST}
-        DEPENDS ${MVK_ICD_SRC} ${MVK_DST}
-        COMMAND ${CMAKE_COMMAND} -E copy ${MVK_ICD_SRC} ${MVK_ICD_DST})
-    add_custom_command(
-        OUTPUT ${MVK_DYLIB_DST}
-        DEPENDS ${MVK_DYLIB_SRC} ${MVK_DST}
-        COMMAND ${CMAKE_COMMAND} -E copy ${MVK_DYLIB_SRC} ${MVK_DYLIB_DST})
-    add_custom_target(CopyMoltenVK DEPENDS ${MVK_ICD_DST} ${MVK_DYLIB_DST})
-    add_dependencies(CopyMoltenVK MoltenVK)
-    add_dependencies(UnleashedRecomp CopyMoltenVK)
 else()
     add_executable(UnleashedRecomp ${UNLEASHED_RECOMP_CXX_SOURCES})
 endif()
@@ -403,35 +416,16 @@ if (UNLEASHED_RECOMP_SWITCH)
         "UNLEASHED_RECOMP_SWITCH"
         "__SWITCH__"
         "NX"
-        "VK_USE_PLATFORM_VI_NN"
         "IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS"
-        "GAME_INSTALL_DIRECTORY=\"sdmc:/switch/UnleashedRecomp\""
     )
+    if (UNLEASHED_RECOMP_SWITCH_EXTERNAL_SHADERS)
+        target_compile_definitions(UnleashedRecomp PRIVATE UNLEASHED_RECOMP_EXTERNAL_SHADERS UNLEASHED_RECOMP_SHADER_CHAIN=${UNLEASHED_RECOMP_SHADER_CHAIN})
+    endif()
+    # No GAME_INSTALL_DIRECTORY: the game folder is the NRO's own folder, found at run time (user/paths.h,
+    # os/switch/process_switch.cpp), so the NRO works from any folder of the SD card.
 endif()
 
 find_package(CURL REQUIRED)
-
-if (UNLEASHED_RECOMP_SWITCH)
-    set(UNLEASHED_RECOMP_HOST_DXC_ROOT "${UNLEASHED_RECOMP_TOOLS_ROOT}/XenosRecomp/thirdparty/dxc-bin")
-    if (CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
-        set(UNLEASHED_RECOMP_HOST_DXC_ARCH "arm64")
-    else()
-        set(UNLEASHED_RECOMP_HOST_DXC_ARCH "x64")
-    endif()
-    if (CMAKE_HOST_WIN32)
-        set(DIRECTX_DXC_TOOL "${UNLEASHED_RECOMP_HOST_DXC_ROOT}/bin/${UNLEASHED_RECOMP_HOST_DXC_ARCH}/dxc.exe")
-    elseif (CMAKE_HOST_APPLE)
-        set(DIRECTX_DXC_TOOL
-            "${CMAKE_COMMAND}" "-E" "env" "DYLD_LIBRARY_PATH=${UNLEASHED_RECOMP_HOST_DXC_ROOT}/lib/${UNLEASHED_RECOMP_HOST_DXC_ARCH}"
-            "${UNLEASHED_RECOMP_HOST_DXC_ROOT}/bin/${UNLEASHED_RECOMP_HOST_DXC_ARCH}/dxc-macos"
-        )
-    else()
-        set(DIRECTX_DXC_TOOL
-            "${CMAKE_COMMAND}" "-E" "env" "LD_LIBRARY_PATH=${UNLEASHED_RECOMP_HOST_DXC_ROOT}/lib/x64"
-            "${UNLEASHED_RECOMP_HOST_DXC_ROOT}/bin/x64/dxc-linux"
-        )
-    endif()
-endif()
 
 if (UNLEASHED_RECOMP_D3D12)
     find_package(directx-headers CONFIG REQUIRED)
@@ -482,53 +476,187 @@ target_link_libraries(UnleashedRecomp PRIVATE
     plume
 )
 
+if (UNLEASHED_RECOMP_SWITCH AND UNLEASHED_RECOMP_SWITCH_BASE_CODE)
+    target_link_libraries(UnleashedRecomp PRIVATE UnleashedRecompBaseCode)
+    set_target_properties(UnleashedRecomp UnleashedRecompLib UnleashedRecompBaseCode PROPERTIES CXX_STANDARD 23) # the base's headers
+    if (UNLEASHED_RECOMP_SWITCH_BASE_CODE_GUARD)
+        target_sources(UnleashedRecomp PRIVATE "cpu/base_code_guard.cpp")
+        get_target_property(_definitions UnleashedRecompBaseCode COMPILE_DEFINITIONS) # (it reads the same headers as the copies)
+        set_source_files_properties("cpu/base_code_guard.cpp" PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS "${_definitions}")
+    endif()
+endif()
+
+# The block decoders of NAME.lz4b, as the base builds them: LZ4 1.10.0 (BSD-2) and ZXC 0.15.0 (BSD-3) without its file pipeline and its
+# choice of the processor at run time (NEON is its baseline here).
+set(UNLEASHED_RECOMP_ZXC "${UNLEASHED_RECOMP_THIRDPARTY_ROOT}/zxc")
+add_library(UnleashedRecompBlockCodecs STATIC
+    "${UNLEASHED_RECOMP_ZXC}/src/lib/zxc_common.c"
+    "${UNLEASHED_RECOMP_ZXC}/src/lib/zxc_pivco_tables.c"
+    "${UNLEASHED_RECOMP_ZXC}/src/lib/zxc_dict.c"
+    "${UNLEASHED_RECOMP_ZXC}/src/lib/zxc_dispatch.c"
+    "${UNLEASHED_RECOMP_ZXC}/src/lib/zxc_pstream.c"
+    "${UNLEASHED_RECOMP_ZXC}/src/lib/zxc_seekable.c"
+    "${UNLEASHED_RECOMP_ZXC}/src/lib/zxc_compress.c"
+    "${UNLEASHED_RECOMP_ZXC}/src/lib/zxc_decompress.c"
+    "${UNLEASHED_RECOMP_ZXC}/src/lib/zxc_huffman.c"
+    "${UNLEASHED_RECOMP_THIRDPARTY_ROOT}/lz4/lz4.c"
+)
+set_target_properties(UnleashedRecompBlockCodecs PROPERTIES C_STANDARD 11)
+target_compile_definitions(UnleashedRecompBlockCodecs PUBLIC ZXC_STATIC_DEFINE PRIVATE ZXC_ONLY_DEFAULT ZXC_FUNCTION_SUFFIX=_default RENUT_ZXC_SMALL)
+target_include_directories(UnleashedRecompBlockCodecs
+    PUBLIC "${UNLEASHED_RECOMP_ZXC}/include" "${UNLEASHED_RECOMP_THIRDPARTY_ROOT}/lz4"
+    PRIVATE "${UNLEASHED_RECOMP_ZXC}/src/lib" "${UNLEASHED_RECOMP_ZXC}/src/lib/vendors")
+target_link_libraries(UnleashedRecomp PRIVATE UnleashedRecompBlockCodecs)
+
+# Frame generation (gpu/lsfg): the renut ultimate base's, with lsfg-deko3d (PalindromicBreadLoaf, GPL-3.0-or-later; its runtime subset) and,
+# for making its shaders on the console from the player's own Lossless.dll, SPIRV-Cross's GLSL back end (thirdparty/spirv-cross/README-renut.md).
+# Neither that file nor anything made from it is in this tree or in the program.
+if (UNLEASHED_RECOMP_SWITCH)
+    set(_lsfg_dir "${UNLEASHED_RECOMP_THIRDPARTY_ROOT}/lsfg-deko3d")
+    add_library(UnleashedRecompLsfg STATIC
+        "${_lsfg_dir}/src/binding.cpp" "${_lsfg_dir}/src/cache_format.cpp" "${_lsfg_dir}/src/cache_load.cpp" "${_lsfg_dir}/src/cache_store.cpp"
+        "${_lsfg_dir}/src/dksh.cpp" "${_lsfg_dir}/src/error.cpp" "${_lsfg_dir}/src/image_graph.cpp" "${_lsfg_dir}/src/layout.cpp"
+        "${_lsfg_dir}/src/pe_resources.cpp" "${_lsfg_dir}/src/schedule.cpp" "${_lsfg_dir}/src/sha256.cpp" "${_lsfg_dir}/src/shader_set.cpp"
+        "${_lsfg_dir}/src/spirv_module.cpp")
+    target_include_directories(UnleashedRecompLsfg PUBLIC "${_lsfg_dir}/include")
+    target_compile_features(UnleashedRecompLsfg PUBLIC cxx_std_20)
+
+    set(_spirv_cross_dir "${UNLEASHED_RECOMP_THIRDPARTY_ROOT}/spirv-cross")
+    add_library(UnleashedRecompLsfgPrepare STATIC
+        "gpu/lsfg/lsfg_dxbc.cpp" "gpu/lsfg/lsfg_prepare.cpp" "gpu/lsfg/lsfg_translate.cpp"
+        "${_spirv_cross_dir}/spirv_cfg.cpp" "${_spirv_cross_dir}/spirv_cross.cpp" "${_spirv_cross_dir}/spirv_cross_parsed_ir.cpp"
+        "${_spirv_cross_dir}/spirv_glsl.cpp" "${_spirv_cross_dir}/spirv_parser.cpp")
+    target_include_directories(UnleashedRecompLsfgPrepare PRIVATE "${_spirv_cross_dir}")
+    target_link_libraries(UnleashedRecompLsfgPrepare PUBLIC UnleashedRecompLsfg)
+
+    target_sources(UnleashedRecomp PRIVATE "gpu/lsfg/lsfg_port.cpp" "gpu/lsfg/lsfg_port_switch.cpp" "gpu/lsfg/lsfg_present.cpp"
+        "gpu/lsfg/lsfg_light_draw.cpp" "gpu/lsfg/lsfg_console_cache.cpp")
+    # Include <switch.h>. (Their include folder is theirs alone: the other sources' commands stay as they are.)
+    set_source_files_properties("gpu/lsfg/lsfg_port_switch.cpp" "gpu/lsfg/lsfg_present.cpp" "gpu/lsfg/lsfg_light_draw.cpp"
+        "gpu/lsfg/lsfg_console_cache.cpp" PROPERTIES SKIP_PRECOMPILE_HEADERS ON INCLUDE_DIRECTORIES "${_lsfg_dir}/include")
+    target_link_libraries(UnleashedRecomp PRIVATE "$<LINK_ONLY:UnleashedRecompLsfgPrepare>" "$<LINK_ONLY:UnleashedRecompLsfg>")
+endif()
+
+# The H.265 movies' decoder: the base's nxvideo (after culdcept-nx), devkitPro's FFmpeg 7.1 with averne's nvtegra (the Switch's video decoder)
+# linked with a small shim into one object whose only global names are nxv_*. Without that FFmpeg the movies play as they are.
+if (UNLEASHED_RECOMP_SWITCH)
+    set(_nxv_dkp "$ENV{DEVKITPRO}")
+    if (DEFINED DEVKITPRO)
+        set(_nxv_dkp "${DEVKITPRO}")
+    endif()
+    set(_nxv_libs "${_nxv_dkp}/portlibs/switch")
+    if (EXISTS "${_nxv_libs}/include/libavutil/hwcontext_nvtegra.h" AND EXISTS "${_nxv_libs}/lib/libavcodec.a")
+        set(_nxv_source "${UNLEASHED_RECOMP_THIRDPARTY_ROOT}/nxvideo")
+        set(_nxv_out "${CMAKE_BINARY_DIR}/nxvideo")
+        file(MAKE_DIRECTORY "${_nxv_out}")
+        set(_nxv_keep)
+        foreach(_name nxv_open_with nxv_codec_hevc nxv_codec_h264 nxv_codec_wmv3 nxv_decode nxv_flush nxv_close nxv_is_hw nxv_version nxv_stats nxv_options)
+            list(APPEND _nxv_keep "--keep-global-symbol=${_name}")
+        endforeach()
+        add_custom_command(OUTPUT "${_nxv_out}/nxvideo.o"
+            COMMAND "${CMAKE_C_COMPILER}" -O2 -ffunction-sections -fdata-sections -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft
+                -ftls-model=local-exec -fPIE -D__SWITCH__ -DNX -D_GNU_SOURCE "-I${_nxv_libs}/include" "-I${_nxv_dkp}/libnx/include"
+                -c "${_nxv_source}/nxvideo.c" -o "${_nxv_out}/shim.o"
+            COMMAND "${CMAKE_LINKER}" -r -o "${_nxv_out}/full.o" "${_nxv_out}/shim.o"
+                --start-group "${_nxv_libs}/lib/libavcodec.a" "${_nxv_libs}/lib/libavutil.a" --end-group
+            COMMAND "${CMAKE_OBJCOPY}" ${_nxv_keep} "${_nxv_out}/full.o" "${_nxv_out}/nxvideo.o"
+            DEPENDS "${_nxv_source}/nxvideo.c" "${_nxv_source}/nxvideo.h" "${_nxv_source}/nxvideo_less.h" "${_nxv_source}/qpel_one.h"
+            COMMENT "nxvideo: FFmpeg 7.1 with nvtegra in one object"
+            VERBATIM)
+        set_source_files_properties("${_nxv_out}/nxvideo.o" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+        add_library(UnleashedRecompNxvideo STATIC "${_nxv_out}/nxvideo.o")
+        set_target_properties(UnleashedRecompNxvideo PROPERTIES LINKER_LANGUAGE C)
+        target_include_directories(UnleashedRecompNxvideo INTERFACE "${_nxv_source}")
+        target_link_libraries(UnleashedRecomp PRIVATE UnleashedRecompNxvideo)
+        target_sources(UnleashedRecomp PRIVATE "os/switch/movie_player_switch.cpp")
+        set_source_files_properties("os/switch/movie_player_switch.cpp" PROPERTIES SKIP_PRECOMPILE_HEADERS ON) # <switch.h>
+        set_source_files_properties("os/switch/movie_player_switch.cpp" "patches/movie_hevc_patches.cpp" PROPERTIES
+            COMPILE_DEFINITIONS UNLEASHED_RECOMP_NXVIDEO)
+        message(STATUS "Switch: the H.265 movies' decoder (thirdparty/nxvideo)")
+    else()
+        message(STATUS "Switch: no FFmpeg with nvtegra in devkitPro (switch-ffmpeg): no H.265 movies")
+    endif()
+endif()
+
 if (UNLEASHED_RECOMP_SWITCH)
     target_link_libraries(UnleashedRecomp PRIVATE nx)
 
     # The build ID main.cpp prints first in stderr.log, as a generated header (a -D would not match the
     # precompiled header). Rewritten only when it changes.
     set(UNLEASHED_RECOMP_SWITCH_GENERATED_DIR "${CMAKE_BINARY_DIR}/generated")
-    # Round 9: the SHA-256 of the NVK driver library linked in, which keys the persistent pipeline cache (video.cpp).
-    set(UNLEASHED_RECOMP_SWITCH_DRIVER_ID "")
-    if (PLUME_SWITCH_NVK_LIBRARY AND EXISTS "${PLUME_SWITCH_NVK_LIBRARY}")
-        file(SHA256 "${PLUME_SWITCH_NVK_LIBRARY}" UNLEASHED_RECOMP_SWITCH_DRIVER_ID)
-    endif()
     file(CONFIGURE OUTPUT "${UNLEASHED_RECOMP_SWITCH_GENERATED_DIR}/switch_build_id.h"
-        CONTENT "#pragma once\n#define UNLEASHED_RECOMP_SWITCH_BUILD_ID \"@UNLEASHED_RECOMP_SWITCH_BUILD_ID@\"\n#define UNLEASHED_RECOMP_SWITCH_DRIVER_ID \"@UNLEASHED_RECOMP_SWITCH_DRIVER_ID@\"\n" @ONLY)
+        CONTENT "#pragma once\n#define UNLEASHED_RECOMP_SWITCH_BUILD_ID \"@UNLEASHED_RECOMP_SWITCH_BUILD_ID@\"\n" @ONLY)
     target_include_directories(UnleashedRecomp PRIVATE "${UNLEASHED_RECOMP_SWITCH_GENERATED_DIR}")
 
-    # Profile-guided optimisation in two builds (see docs/SWITCH-PERFORMANCE.md):
-    #   generate: instrumented build; the game dumps .gcda files to sdmc:/switch/UnleashedRecomp/pgo
-    #             every 3 minutes (os/switch/pgo_switch.cpp). Build it without LTO.
-    #   use:      rebuild with those files copied into UNLEASHED_RECOMP_SWITCH_PGO_DIR.
-    # -fprofile-prefix-path makes each .gcda name relative to the build folder, in the host's native
-    # form, so the names match between the console and the PC. -fno-profile-values is mandatory:
-    # libgcov's value profiler reads TLS through tpidr_el0, which is 0 with libnx's -mtp=soft.
+    # Link-time and profile-guided optimisation, as the renut ultimate base does them (its app/CMakeLists.txt; docs/SWITCH-DEKO3D.md,
+    # "Training"): for the game's code, the port and the deko3d back end.
+    #   generate: an instrumented build; the game writes its counts to pgo-deko3d/session_<N>.stream beside the NRO (os/switch/pgo_switch.cpp)
+    #   use:      the build with the profile that tools/pgo_merge.py made of those files in UNLEASHED_RECOMP_SWITCH_PGO_DIR
+    # Both from the same sources at the same path: GCC finds a function in a profile by its file's path and its line.
+    set(_opt_targets UnleashedRecompLib UnleashedRecomp plume)
+    if (TARGET UnleashedRecompBaseCode)
+        list(APPEND _opt_targets UnleashedRecompBaseCode)
+    endif()
+
+    if (UNLEASHED_RECOMP_SWITCH_LTO)
+        foreach(_target ${_opt_targets})
+            target_compile_options(${_target} PRIVATE "$<$<COMPILE_LANGUAGE:C,CXX>:-flto;-fno-fat-lto-objects>")
+            # xxHash's default way to read a word breaks the aliasing rules; inlined into a key's function it gave wrong keys (nfsmw-nx).
+            target_compile_definitions(${_target} PRIVATE XXH_FORCE_MEMORY_ACCESS=0)
+        endforeach()
+        target_link_options(UnleashedRecomp PRIVATE -flto=${UNLEASHED_RECOMP_SWITCH_LTO_JOBS} -flto-partition=balanced -ffp-contract=off
+            -fno-strict-aliasing)
+        # Not visible to LTO: names used by assembly outside a function, a __wrap_ function, embedded files.
+        set_property(SOURCE "${CMAKE_SOURCE_DIR}/thirdparty/plume-deko3d/plume_deko3d.cpp" TARGET_DIRECTORY plume
+            APPEND PROPERTY COMPILE_OPTIONS -fno-lto)
+        set_property(SOURCE "${CMAKE_SOURCE_DIR}/UnleashedRecompLib/shader/shader_cache_deko3d.cpp"
+            "${CMAKE_SOURCE_DIR}/UnleashedRecompLib/base/cpu/quiet_calls_switch.cpp" TARGET_DIRECTORY UnleashedRecompLib
+            APPEND PROPERTY COMPILE_OPTIONS -fno-lto)
+    endif()
+
+    # -fprofile-prefix-path makes each profile file's name relative to the build folder, in the PC's own form. -fno-profile-values is
+    # mandatory: libgcov's value profiler reads TLS through tpidr_el0, which is 0 with libnx's -mtp=soft.
     set(UNLEASHED_RECOMP_SWITCH_PGO "" CACHE STRING "Switch PGO: empty, generate or use")
-    set(UNLEASHED_RECOMP_SWITCH_PGO_DIR "${CMAKE_SOURCE_DIR}/pgo" CACHE PATH "Folder holding the .gcda profile")
+    set(UNLEASHED_RECOMP_SWITCH_PGO_DIR "${CMAKE_SOURCE_DIR}/pgo-deko3d" CACHE PATH "Folder of the profile (.gcda files)")
     if (UNLEASHED_RECOMP_SWITCH_PGO)
-        get_filename_component(UNLEASHED_RECOMP_PGO_DIR "${UNLEASHED_RECOMP_SWITCH_PGO_DIR}" ABSOLUTE)
-        file(TO_NATIVE_PATH "${CMAKE_BINARY_DIR}" UNLEASHED_RECOMP_PGO_PREFIX)
+        get_filename_component(_pgo_dir "${UNLEASHED_RECOMP_SWITCH_PGO_DIR}" ABSOLUTE)
+        file(TO_NATIVE_PATH "${_pgo_dir}" _pgo_native)
+        file(TO_NATIVE_PATH "${CMAKE_BINARY_DIR}" _pgo_prefix)
         if (UNLEASHED_RECOMP_SWITCH_PGO STREQUAL "generate")
-            set(UNLEASHED_RECOMP_PGO_OPTIONS -fprofile-generate=${UNLEASHED_RECOMP_PGO_DIR}
-                "-fprofile-prefix-path=${UNLEASHED_RECOMP_PGO_PREFIX}" -fprofile-update=single -fno-profile-values)
-            target_link_options(UnleashedRecomp PRIVATE -fprofile-generate -Wl,--wrap=fopen)
-            target_compile_definitions(UnleashedRecomp PRIVATE UNLEASHED_RECOMP_PGO_GENERATE=1
-                "UNLEASHED_RECOMP_PGO_DIR=\"${UNLEASHED_RECOMP_PGO_DIR}\"")
+            set(_pgo_options "-fprofile-generate=${_pgo_native}" "-fprofile-prefix-path=${_pgo_prefix}" -fno-profile-values
+                -fprofile-update=single -fprofile-info-section=gcov_info)
+            target_compile_definitions(UnleashedRecomp PRIVATE UNLEASHED_RECOMP_PGO_GENERATE=1)
         elseif (UNLEASHED_RECOMP_SWITCH_PGO STREQUAL "use")
-            # -fprofile-correction: counters updated from several threads without synchronisation
-            # (-fprofile-update=single) can come out negative, which GCC otherwise rejects.
-            set(UNLEASHED_RECOMP_PGO_OPTIONS -fprofile-use=${UNLEASHED_RECOMP_PGO_DIR}
-                "-fprofile-prefix-path=${UNLEASHED_RECOMP_PGO_PREFIX}" -fprofile-partial-training
-                -fno-profile-values -fprofile-correction -Wno-missing-profile -Wno-error=coverage-mismatch)
-            target_link_options(UnleashedRecomp PRIVATE -fprofile-use -fprofile-partial-training -fprofile-correction)
+            file(GLOB _pgo_files "${_pgo_dir}/*.gcda")
+            if (NOT _pgo_files)
+                message(FATAL_ERROR "UNLEASHED_RECOMP_SWITCH_PGO=use: no profile in ${_pgo_dir} (tools/pgo_merge.py)")
+            endif()
+            # tools/pgo_merge.py leaves the hash of the sources' path: from another path most of the profile is dropped without a word.
+            string(SUBSTRING "${CMAKE_SOURCE_DIR}" 0 1 _pgo_drive)
+            string(SUBSTRING "${CMAKE_SOURCE_DIR}" 1 -1 _pgo_rest)
+            string(TOUPPER "${_pgo_drive}" _pgo_drive)
+            string(SHA256 _pgo_here "${_pgo_drive}${_pgo_rest}")
+            if (EXISTS "${_pgo_dir}/source_root.sha256")
+                file(STRINGS "${_pgo_dir}/source_root.sha256" _pgo_there LIMIT_COUNT 1)
+                if (NOT _pgo_there STREQUAL _pgo_here)
+                    message(FATAL_ERROR "UNLEASHED_RECOMP_SWITCH_PGO=use: the profile was trained by a build of sources at another path than ${CMAKE_SOURCE_DIR}")
+                endif()
+            endif()
+            # -fprofile-correction: the counts were taken without atomic updates while several threads ran the same code.
+            set(_pgo_options "-fprofile-use=${_pgo_native}" "-fprofile-prefix-path=${_pgo_prefix}" -fprofile-correction
+                -fno-profile-values -fprofile-partial-training -Wno-missing-profile -Wno-coverage-mismatch)
+            if (TARGET UnleashedRecompBaseCode)
+                # The inliner's limits for the game's code with a profile: the base's (from sa2-nx's measurements).
+                target_compile_options(UnleashedRecompBaseCode PRIVATE --param=max-inline-insns-auto=64 --param=inline-unit-growth=12)
+            endif()
         else()
             message(FATAL_ERROR "UNLEASHED_RECOMP_SWITCH_PGO must be empty, generate or use (is '${UNLEASHED_RECOMP_SWITCH_PGO}')")
         endif()
-        message(STATUS "Switch PGO: ${UNLEASHED_RECOMP_SWITCH_PGO} (${UNLEASHED_RECOMP_PGO_DIR})")
-        foreach(pgo_target UnleashedRecompLib UnleashedRecomp)
-            target_compile_options(${pgo_target} PRIVATE ${UNLEASHED_RECOMP_PGO_OPTIONS})
+        message(STATUS "Switch PGO: ${UNLEASHED_RECOMP_SWITCH_PGO} (${_pgo_dir})")
+        foreach(_target ${_opt_targets})
+            target_compile_options(${_target} PRIVATE "$<$<COMPILE_LANGUAGE:C,CXX>:${_pgo_options}>")
         endforeach()
+        target_link_options(UnleashedRecomp PRIVATE ${_pgo_options})
     endif()
 
     # A/B experiment from nfsmw-nx: -O3 bloats the recompiled code and the Cortex-A57 has a 48 KB
@@ -556,7 +684,6 @@ target_precompile_headers(UnleashedRecomp PUBLIC ${UNLEASHED_RECOMP_PRECOMPILED_
 function(compile_shader FILE_PATH TARGET_NAME)
     set(FILE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/gpu/shader/${FILE_PATH}.hlsl)
     cmake_path(GET FILE_PATH STEM VARIABLE_NAME)
-    set(SPIRV_HEADER ${FILE_PATH}.spirv.h)
     if (UNLEASHED_RECOMP_D3D12)
         add_custom_command(
             OUTPUT ${FILE_PATH}.dxil.h
@@ -565,31 +692,25 @@ function(compile_shader FILE_PATH TARGET_NAME)
         )
         target_sources(UnleashedRecomp PRIVATE ${FILE_PATH}.dxil.h)
     endif()
-    if (UNLEASHED_RECOMP_SWITCH AND UNLEASHED_RECOMP_SWITCH_USE_PREGENERATED_APP_SHADERS)
-        if (NOT EXISTS ${SPIRV_HEADER})
-            message(FATAL_ERROR "Missing pre-generated app shader header: ${SPIRV_HEADER}. Run tools/generate-switch-app-shaders.sh before configuring the Switch build.")
+    if (UNLEASHED_RECOMP_SWITCH)
+        if (NOT EXISTS ${FILE_PATH}.deko3d.h)
+            message(FATAL_ERROR "Missing ${FILE_PATH}.deko3d.h: run tools/deko3d/app_shaders.py.")
         endif()
-        target_sources(UnleashedRecomp PRIVATE ${SPIRV_HEADER})
-        return()
+        target_sources(UnleashedRecomp PRIVATE ${FILE_PATH}.deko3d.h)
     endif()
-    add_custom_command(
-        OUTPUT ${SPIRV_HEADER}
-        COMMAND ${DIRECTX_DXC_TOOL} -T ${TARGET_NAME} -HV 2021 -all-resources-bound -spirv -fvk-use-dx-layout ${ARGN} -Fh ${SPIRV_HEADER} ${FILE_PATH} -Vn g_${VARIABLE_NAME}_spirv
-        DEPENDS ${FILE_PATH}
-    )
-    target_sources(UnleashedRecomp PRIVATE ${SPIRV_HEADER})
 endfunction()
 
 function(compile_vertex_shader FILE_PATH)
-    compile_shader(${FILE_PATH} vs_6_0 -fvk-invert-y -DUNLEASHED_RECOMP)
+    compile_shader(${FILE_PATH} vs_6_0)
 endfunction()
 
 function(compile_pixel_shader FILE_PATH)
-    compile_shader(${FILE_PATH} ps_6_0 -DUNLEASHED_RECOMP)
+    compile_shader(${FILE_PATH} ps_6_0)
 endfunction()
 
 compile_pixel_shader(blend_color_alpha_ps)
 compile_vertex_shader(copy_vs)
+compile_vertex_shader(copy_conditional_vs)
 compile_pixel_shader(copy_color_ps)
 compile_pixel_shader(copy_depth_ps)
 compile_pixel_shader(csd_filter_ps)

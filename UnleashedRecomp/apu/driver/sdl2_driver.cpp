@@ -238,6 +238,7 @@ static void AudioThread()
     {
         constexpr size_t MAX_LATENCY = 10;
 #if defined(__SWITCH__)
+        os::switch_cpu_profiler::CountCore();
         if (g_audoutReady)
         {
             ReclaimAudoutBuffers();
@@ -302,6 +303,15 @@ static void AudioThread()
             std::this_thread::yield();
 #endif
     }
+}
+
+bool XAudioIsStereo()
+{
+#if defined(__SWITCH__)
+    if (g_audoutReady)
+        return true;
+#endif
+    return g_downMixToStereo;
 }
 
 static void CreateAudioThread()

@@ -1,11 +1,10 @@
 #include "../../../tools/XenosRecomp/XenosRecomp/shader_common.h"
 
-#ifdef __spirv__
+#ifdef UNLEASHED_DEKO3D
 
-// Constants: from the set 4 uniform buffers when the pipeline has SPEC_CONSTANT_CONSTANTS_UBO (NVK reads
-// them from a hardware constant bank), otherwise through the push-constant pointers, as before.
-#define g_ViewportSize (UR_CONSTANTS_UBO ? g_UboVertex.v[180] : vk::RawBufferLoad<float4>(g_PushConstants.VertexShaderConstants + 2880, 0x10))
-#define g_Z (UR_CONSTANTS_UBO ? g_UboVertex.v[246] : vk::RawBufferLoad<float4>(g_PushConstants.VertexShaderConstants + 3936, 0x10))
+// Constants: from the uniform buffers.
+#define g_ViewportSize g_UboVertex.v[180]
+#define g_Z g_UboVertex.v[246]
 
 #else
 

@@ -4,6 +4,7 @@
 #endif
 #include <cpu/guest_thread.h>
 #include <gpu/video.h>
+#include <kernel/base_rules_check.h>
 #include <kernel/function.h>
 #include <kernel/memory.h>
 #include <kernel/heap.h>
@@ -27,9 +28,22 @@
 #include <os/switch_overlay.h>
 #include <os/switch_cpu_profiler.h>
 #include <os/switch_stall_watch.h>
+#include <os/switch_thread_shaker.h>
+#include <os/switch_memory_trail.h>
 #include <os/switch_crash.h>
+#include <os/switch_lzx.h>
+#include <os/switch_message.h>
 #if defined(__SWITCH__)
 #include <switch_build_id.h>
+#include <gpu/deko3d_port.h>
+#include <patches/message_dispatch.h>
+#include <patches/native_hot_patches.h>
+#include <patches/audio_dsp_patches.h>
+#include <patches/movie_hevc_patches.h>
+#include <patches/sound_opus_patches.h>
+#include <media/archive_file.h>
+#include <media/stand_in.h>
+#include <patches/verify_sampling.h>
 #endif
 #include <ui/game_window.h>
 #include <ui/installer_wizard.h>
@@ -234,13 +248,6 @@ int main(int argc, char *argv[])
     timeBeginPeriod(1);
 #endif
 
-#if defined(__SWITCH__)
-    // Enable NVK's async submit thread;
-    // (submission overlaps the next frame). Must be set before the Vulkan
-    // instance is created.
-    setenv("MESA_VK_ENABLE_SUBMIT_THREAD", "1", 1);
-#endif
-
     os::process::CheckConsole();
 
     if (!os::registry::Init())
@@ -255,7 +262,6 @@ int main(int argc, char *argv[])
     bool forceDLCInstaller = false;
     bool useDefaultWorkingDirectory = false;
     bool forceInstallationCheck = false;
-    bool graphicsApiRetry = false;
     const char *sdlVideoDriver = nullptr;
 
     for (uint32_t i = 1; i < argc; i++)
@@ -264,7 +270,6 @@ int main(int argc, char *argv[])
         forceDLCInstaller = forceDLCInstaller || (strcmp(argv[i], "--install-dlc") == 0);
         useDefaultWorkingDirectory = useDefaultWorkingDirectory || (strcmp(argv[i], "--use-cwd") == 0);
         forceInstallationCheck = forceInstallationCheck || (strcmp(argv[i], "--install-check") == 0);
-        graphicsApiRetry = graphicsApiRetry || (strcmp(argv[i], "--graphics-api-retry") == 0);
 
         if (strcmp(argv[i], "--sdl-video-driver") == 0)
         {
@@ -285,14 +290,14 @@ int main(int argc, char *argv[])
     Config::Load();
 
 #if defined(__SWITCH__)
-    // [Switch] SwitchLog. stderr carries the renderer's and the driver's own diagnostics (pipeline cache,
-    // overlay, NVK fast paths, ZCULL planes, Mesa warnings, the profilers' reports). Horizon has no console
-    // behind it, so without this they go nowhere. Line-buffered: these messages are rare. The directory
-    // exists: os::logger::Init() creates it.
+    // [Switch] SwitchLog (off by default: no log file is written). stderr carries the renderer's own
+    // diagnostics (shader cache, overlay, GPU errors, the profilers' reports).
+    // Horizon has no console behind it, so without this they go nowhere. Line-buffered: these messages are rare.
+    // stderr.log goes next to the NRO, like everything else (os/switch/process_switch.cpp).
     os::logger::SetFileEnabled(Config::SwitchLog);
     if (Config::SwitchLog)
     {
-        if (freopen("sdmc:/switch/UnleashedRecomp/stderr.log", "w", stderr) != nullptr)
+        if (freopen((GetUserPath() / "stderr.log").string().c_str(), "w", stderr) != nullptr)
             setvbuf(stderr, nullptr, _IOLBF, 1024);
 
         // First line: which build wrote this log (tools/build-switch.sh sets the ID at configure time).
@@ -309,12 +314,29 @@ int main(int argc, char *argv[])
 #endif
     }
 
-    // crash.log on a CPU exception or a lost GPU, whatever SwitchLog says (os/switch/crash_switch.cpp).
-    os::switch_crash::Init(Config::SwitchLog);
+#ifdef UNLEASHED_RECOMP_EXTERNAL_SHADERS
+    // A build without the game's shaders: its file has to be there before the renderer starts. Before the watchdogs too: they would take
+    // the message for a program that hangs.
+    if (std::string message; !deko3d_port::OpenShaderFile(GetGamePath(), message))
+    {
+        // The reason has to be in stderr.log even when the console is switched off at the message.
+        fflush(stderr);
+        fsync(fileno(stderr));
+        os::switch_message::Show("Unleashed Recompiled cannot start yet", message.c_str());
+        std::_Exit(0);
+    }
+#endif
+
+    // crash.log on a CPU exception or a lost GPU, with SwitchLog only (os/switch/crash_switch.cpp); the crash handler
+    // breaks either way, so Atmosphère writes its own report.
+    os::switch_crash::Init(Config::SwitchLog, Config::SwitchCrashTest);
 
     os::switch_cpu_profiler::RegisterCurrentThread("main");
+    if (Config::SwitchCpuProfiler)
+        os::switch_cpu_profiler::SetSlowFrameThreshold(uint32_t(std::max<int32_t>(0, Config::SwitchSlowFrameProfileMs)));
     os::switch_cpu_profiler::Start(Config::SwitchCpuProfiler);
-    os::switch_stall_watch::Start(Config::SwitchStallWatchSeconds);
+    os::switch_stall_watch::Start(Config::SwitchStallWatchSeconds, Config::SwitchStallWatchLoadingSeconds);
+    os::switch_thread_shaker::Start(Config::SwitchShakeThreads, uint64_t(uint32_t(Config::SwitchShakeSeed)));
 
     // [Switch] SwitchRelaxedAtomics: read by every guest atomic from now on (no guest code has run yet).
     // SwitchNativeRtti, SwitchNativeShaderConstants: read by those hooks (misc_impl.cpp), also from now on.
@@ -326,15 +348,30 @@ int main(int argc, char *argv[])
         extern bool g_verifyNativeDecompress;
         extern bool g_fastCriticalSections;
         extern bool g_fastEvents;
+        extern bool g_leanCriticalSectionLeave;
         extern bool g_guestSpinBeforeSleep;
+        extern bool g_targetedDispatcherWakeups;
+        extern bool g_semaphoreWakeOne;
+        extern bool g_eventHandOver;
+        extern uint32_t g_testLateWakeMs;
+        extern bool g_strongCriticalSectionCas;
+        extern bool g_criticalSectionSpin;
         g_guestSpinBeforeSleep = Config::SwitchGuestSpinBeforeSleep;
+        g_targetedDispatcherWakeups = Config::SwitchTargetedDispatcherWakeups;
+        g_semaphoreWakeOne = Config::SwitchSemaphoreWakeOne;
+        g_eventHandOver = Config::SwitchEventHandOver;
+        g_testLateWakeMs = uint32_t(std::clamp<int32_t>(Config::SwitchTestLateWakeMs, 0, 1000));
+        g_strongCriticalSectionCas = Config::SwitchStrongCriticalSectionCas;
+        g_criticalSectionSpin = Config::SwitchCriticalSectionSpin;
         g_ppcRelaxedAtomics = Config::SwitchRelaxedAtomics;
         g_nativeRtti = Config::SwitchNativeRtti;
         g_nativeShaderConstants = Config::SwitchNativeShaderConstants;
         g_nativeDecompress = Config::SwitchNativeDecompress;
         g_verifyNativeDecompress = Config::SwitchVerifyNativeDecompress;
+        os::switch_lzx::SetFastDecoder(Config::SwitchFastNativeDecompress);
         g_fastCriticalSections = Config::SwitchFastCriticalSections;
         g_fastEvents = Config::SwitchFastEvents;
+        g_leanCriticalSectionLeave = Config::SwitchLeanCriticalSectionLeave;
     }
 
     if (Config::SwitchHandheldGpuBoost)
@@ -342,6 +379,25 @@ int main(int argc, char *argv[])
 
     if (Config::SwitchOverlayFps)
         os::switch_overlay::Start();
+#endif
+
+#if defined(__SWITCH__)
+    // The smaller files made from the game's (media/stand_in.h), before the first of them is looked for.
+    {
+        media::Settings settings;
+        for (const char* folder : { "game", "update", "dlc" })
+        {
+            std::string root = (const char*)(GetGamePath() / folder).u8string().c_str();
+            std::replace(root.begin(), root.end(), '\\', '/');
+            settings.roots.push_back(std::move(root));
+        }
+        settings.movies = Config::SwitchH265Movies;
+        settings.sounds = Config::SwitchOpusSound;
+        settings.packed = Config::SwitchPackedFiles;
+        os::switch_lzx::SetFastDecoder(Config::SwitchFastNativeDecompress);
+        media::g_unpackLzx = os::switch_lzx::Decompress;
+        media::SetUp(std::move(settings));
+    }
 #endif
 
     if (forceInstallationCheck)
@@ -352,7 +408,7 @@ int main(int argc, char *argv[])
         Journal journal;
         double lastProgressMiB = 0.0;
         double lastTotalMib = 0.0;
-        Installer::checkInstallIntegrity(GAME_INSTALL_DIRECTORY, journal, [&]()
+        Installer::checkInstallIntegrity(GetGamePath(), journal, [&]()
         {
             constexpr double MiBDivisor = 1024.0 * 1024.0;
             constexpr double MiBProgressThreshold = 128.0;
@@ -433,7 +489,7 @@ int main(int argc, char *argv[])
 
     if (runInstallerWizard)
     {
-        if (!Video::CreateHostDevice(sdlVideoDriver, graphicsApiRetry))
+        if (!Video::CreateHostDevice(sdlVideoDriver))
         {
             SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, GameWindow::GetTitle(), Localise("Video_BackendError").c_str(), GameWindow::s_pWindow);
             std::_Exit(1);
@@ -463,15 +519,36 @@ int main(int argc, char *argv[])
 
     uint32_t entry = LdrLoadModule(modulePath);
 
+#if defined(__SWITCH__)
+    // [Switch] The hardware's part of the smaller files (media/stand_in.h), before the game opens its first one.
+    InitMovies();
+    InitOpusSounds();
+
+    // [Switch] Round 11 native code of guest functions (patches/message_dispatch.cpp, native_hot_patches.cpp,
+    // audio_dsp_patches.cpp): set up from the loaded image, before guest code runs.
+    g_verifyEvery = uint32_t(std::max<int32_t>(1, Config::SwitchVerifyEvery));
+    InitMessageDispatch(g_memory.base);
+    InitNativeHotFunctions(g_memory.base);
+    InitRound15Natives(g_memory.base);
+#ifndef UNLEASHED_RECOMP_BASE_CODE // (its functions are machine copies there)
+    InitAudioDsp();
+#endif
+#endif
+
     if (!runInstallerWizard)
     {
-        if (!Video::CreateHostDevice(sdlVideoDriver, graphicsApiRetry))
+        if (!Video::CreateHostDevice(sdlVideoDriver))
         {
             SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, GameWindow::GetTitle(), Localise("Video_BackendError").c_str(), GameWindow::s_pWindow);
             std::_Exit(1);
         }
     }
 
+    StartBaseRulesCheck();
+#ifdef UNLEASHED_RECOMP_PREDICTOR
+    os::switch_memory_trail::Init({ Config::SwitchMemoryTrail, Config::SwitchMemoryTrailThreads, Config::SwitchMemoryTrailAhead,
+        Config::SwitchMemoryTrailLookUs, Config::SwitchMemoryTrailMaxPercent, Config::SwitchMemoryTrailJudge }, g_memory.base);
+#endif
     Video::StartPipelinePrecompilation();
 
     GuestThread::Start({ entry, 0, 0 });

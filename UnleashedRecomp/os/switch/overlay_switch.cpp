@@ -2,8 +2,7 @@
 //
 // The FPS counter of Status Monitor Overlay (and forks such as Horizon OC Monitor) is not computed
 // by the overlay: it reads a block that NX-FPS (a SaltyNX plugin) fills in after hooking the game's
-// present call (nvnQueuePresentTexture, eglSwapBuffers or vkQueuePresentKHR). This NRO links its own
-// Vulkan driver (NVK talks to nvdrv directly), so there is nothing to hook and the field stays empty.
+// present call. This NRO draws with deko3d, linked in, so there is nothing to hook and the field stays empty.
 // Here the game writes that block itself.
 //
 // Ported from nfsmw-nx (sdk/src/ui/switch_saltynx.cpp), which was debugged on the console against
@@ -40,7 +39,7 @@ namespace
 {
     constexpr uint32_t MAGIC_FPS = 0x465053;   // "SPF": NX-FPS block
     constexpr size_t SHARED_SIZE = 0x1000;     // SaltyNX maps one page
-    constexpr uint8_t API_VULKAN = 3;          // 0 unknown, 1 NVN, 2 GL, 3 Vulkan
+    constexpr uint8_t API_UNKNOWN = 0;         // The overlay has no name for deko3d.
 
     struct ResolutionCalls
     {
@@ -94,6 +93,9 @@ namespace
     unsigned g_tickPosition = 0;
     uint64_t g_presentedFrames = 0;
     const NxFpsSharedBlock* g_lastSeenBlock = nullptr;
+
+    // Generated pictures shown since the last present (OnGenerated).
+    std::atomic<uint32_t> g_generatedFrames{ 0 };
 
     // Present thread -> publisher thread.
     std::atomic<uint64_t> g_frameCounter{ 0 };
@@ -164,7 +166,7 @@ namespace
     void Seed(NxFpsSharedBlock* block)
     {
         block->pluginActive = true;
-        block->api = API_VULKAN;
+        block->api = API_UNKNOWN;
         block->fps = g_lastFps;
         block->fpsAverage = float(g_lastFps);
         block->frameNumber = g_lastFrames;
@@ -507,9 +509,18 @@ void os::switch_overlay::Start()
         threadStart(&g_thread);
 }
 
+void os::switch_overlay::OnGenerated()
+{
+    g_generatedFrames.fetch_add(1, std::memory_order_relaxed);
+}
+
 void os::switch_overlay::OnPresent(uint32_t width, uint32_t height)
 {
-    g_frameCounter.fetch_add(1, std::memory_order_relaxed);
+    uint32_t shown = 1;
+    if (g_generatedFrames.load(std::memory_order_relaxed) != 0)
+        shown += g_generatedFrames.exchange(0, std::memory_order_relaxed);
+
+    g_frameCounter.fetch_add(shown, std::memory_order_relaxed);
     g_width.store(width, std::memory_order_relaxed);
     g_height.store(height, std::memory_order_relaxed);
 
@@ -524,7 +535,7 @@ void os::switch_overlay::OnPresent(uint32_t width, uint32_t height)
 
     // Heartbeat: the overlay clears this and expects it back within 100 ms.
     block->pluginActive = true;
-    block->api = API_VULKAN;
+    block->api = API_UNKNOWN;
 
     // A block attached just now: the previous present was long ago, do not report that interval.
     if (g_lastSeenBlock != block)
@@ -536,10 +547,11 @@ void os::switch_overlay::OnPresent(uint32_t width, uint32_t height)
     const uint64_t now = armGetSystemTick();
     if (g_previousTick != 0)
     {
-        const uint64_t delta = now - g_previousTick;
+        const uint64_t delta = (now - g_previousTick) / shown;
         block->ticks[g_tickPosition] = uint32_t(delta > 0xFFFFFFFFull ? 0xFFFFFFFFull : delta);
         g_tickPosition = (g_tickPosition + 1) % 10;
-        block->frameNumber = ++g_presentedFrames;
+        g_presentedFrames += shown;
+        block->frameNumber = g_presentedFrames;
     }
     g_previousTick = now;
 

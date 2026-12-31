@@ -1,5 +1,9 @@
 # Building
 
+> [!NOTE]
+> For the Switch: `tools/build-switch.sh` ([SWITCH-DEKO3D.md](SWITCH-DEKO3D.md)). Of the PC builds below only the Windows one
+> can be made from this branch, with Direct3D 12: the Linux and macOS ones drew through Vulkan, which is gone.
+
 ## 1. Clone the Repository
 
 Clone **UnleashedRecomp** with submodules using [Git](https://git-scm.com/).

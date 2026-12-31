@@ -8,6 +8,8 @@
 #include <bc_diff.h>
 #include <cpu/guest_thread.h>
 #include <decompressor.h>
+#include <hid/input_script.h>
+#include <cpu/miss_trace.h>
 #include <kernel/function.h>
 #include <kernel/heap.h>
 #include <hid/hid.h>
@@ -44,58 +46,9 @@
 #include <cstdarg>
 #include <os/switch_overlay.h>
 #include <os/switch_cpu_profiler.h>
+#include <os/switch_memory_trail.h>
 #include <os/switch_stall_watch.h>
 #include <switch_build_id.h>
-
-// Driver-side fast paths of nfsmw-nx's Mesa patch (mesa/mesa-switch-nfsmw.patch), requested through
-// weak symbols the driver defines. With any other driver these resolve to null and nothing happens.
-// The field order and types are a versioned contract (version 1).
-struct NvkSwitchSet4Header
-{
-    int32_t version;     // 1
-    int32_t requested;   // app: 1 yes, 0 no, -1 unspecified (= yes)
-    int32_t environment; // NVK_SWITCH_DYN_UBO_DELTA: -1 unread, 0 off, 1 on
-    int32_t disabled;    // 1: the driver's self-check saw a difference and turned it off
-};
-
-struct NvkSwitchDrawPart
-{
-    uint64_t count;
-    uint64_t ticks;
-};
-
-struct NvkSwitchDrawImprovement
-{
-    int32_t requested;   // app: 1 yes, 0 no, -1 unspecified (= yes)
-    int32_t disabled;    // 1: its self-check saw a difference
-    uint64_t uses;
-    uint64_t validated;
-    uint64_t differences;
-    uint64_t unchecked;
-};
-
-struct NvkSwitchDraw
-{
-    int32_t version;     // 1
-    int32_t measure;
-    int32_t measureMisses;
-    int32_t environment;
-    uint64_t ticksPerSecond;
-    NvkSwitchDrawPart parts[16];
-    uint64_t counts[13];
-    NvkSwitchDrawImprovement improvements[5]; // emission, cbufs, dynamic state, fast set 4, prefetch
-};
-
-static_assert(sizeof(NvkSwitchDraw) == 24 + 16 * 16 + 13 * 8 + 5 * 40, "Must match struct nvk_switch_dibujo.");
-
-extern "C"
-{
-    extern NvkSwitchSet4Header nvk_switch_set4 __attribute__((weak));
-    extern NvkSwitchDraw nvk_switch_dibujo __attribute__((weak));
-    // Mesa's BLAKE3 (util/mesa-blake3.h), linked in with the driver: the GPU draw profiler names
-    // SPIR-V with it the way the driver's NVK_SHADER_STATS lines do.
-    void _mesa_blake3_compute(const void* data, size_t size, unsigned char result[32]) __attribute__((weak));
-}
 
 // Minimal libnx declarations (avoids pulling <switch.h> macros into this TU).
 extern "C"
@@ -156,29 +109,70 @@ static void SetHostThreadCore(int32_t core)
 #include "shader/resolve_msaa_depth_8x.hlsl.dxil.h"
 #endif
 
-#include "shader/blend_color_alpha_ps.hlsl.spirv.h"
-#include "shader/copy_vs.hlsl.spirv.h"
-#include "shader/copy_color_ps.hlsl.spirv.h"
-#include "shader/copy_depth_ps.hlsl.spirv.h"
-#include "shader/csd_filter_ps.hlsl.spirv.h"
-#include "shader/csd_no_tex_vs.hlsl.spirv.h"
-#include "shader/csd_vs.hlsl.spirv.h"
-#include "shader/enhanced_motion_blur_ps.hlsl.spirv.h"
-#include "shader/gamma_correction_ps.hlsl.spirv.h"
-#include "shader/gaussian_blur_3x3.hlsl.spirv.h"
-#include "shader/gaussian_blur_5x5.hlsl.spirv.h"
-#include "shader/gaussian_blur_7x7.hlsl.spirv.h"
-#include "shader/gaussian_blur_9x9.hlsl.spirv.h"
-#include "shader/imgui_ps.hlsl.spirv.h"
-#include "shader/imgui_vs.hlsl.spirv.h"
-#include "shader/movie_ps.hlsl.spirv.h"
-#include "shader/movie_vs.hlsl.spirv.h"
-#include "shader/resolve_msaa_color_2x.hlsl.spirv.h"
-#include "shader/resolve_msaa_color_4x.hlsl.spirv.h"
-#include "shader/resolve_msaa_color_8x.hlsl.spirv.h"
-#include "shader/resolve_msaa_depth_2x.hlsl.spirv.h"
-#include "shader/resolve_msaa_depth_4x.hlsl.spirv.h"
-#include "shader/resolve_msaa_depth_8x.hlsl.spirv.h"
+#if defined(__SWITCH__)
+// [deko3d] Made by tools/deko3d/app_shaders.py.
+#include <gpu/deko3d_port.h>
+#include <gpu/deko3d_cmaa2.h>
+#include <gpu/deko3d_smooth.h>
+#include <gpu/deko3d_dynamic_scale.h>
+#include <gpu/deko3d_fsr3.h>
+#include <gpu/deko3d_scene_scale.h>
+#include <gpu/deko3d_upscale.h>
+#include <plume_deko3d.h>
+#include <gpu/lsfg/dynamic_budget.h>
+#include <gpu/lsfg/lsfg_port_keys.h>
+#include <gpu/lsfg/lsfg_present.h>
+#include <gpu/lsfg/lsfg_status.h>
+#include "shader/blend_color_alpha_ps.hlsl.deko3d.h"
+#include "shader/copy_vs.hlsl.deko3d.h"
+#include "shader/copy_conditional_vs.hlsl.deko3d.h"
+#include "shader/copy_color_ps.hlsl.deko3d.h"
+#include "shader/copy_depth_ps.hlsl.deko3d.h"
+#include "shader/csd_filter_ps.hlsl.deko3d.h"
+#include "shader/csd_no_tex_vs.hlsl.deko3d.h"
+#include "shader/csd_vs.hlsl.deko3d.h"
+#include "shader/enhanced_motion_blur_ps.hlsl.deko3d.h"
+#include "shader/gamma_correction_ps.hlsl.deko3d.h"
+#include "shader/gaussian_blur_3x3.hlsl.deko3d.h"
+#include "shader/gaussian_blur_5x5.hlsl.deko3d.h"
+#include "shader/gaussian_blur_7x7.hlsl.deko3d.h"
+#include "shader/gaussian_blur_9x9.hlsl.deko3d.h"
+#include "shader/imgui_ps.hlsl.deko3d.h"
+#include "shader/imgui_vs.hlsl.deko3d.h"
+#include "shader/movie_ps.hlsl.deko3d.h"
+#include "shader/movie_vs.hlsl.deko3d.h"
+#include "shader/resolve_msaa_color_2x.hlsl.deko3d.h"
+#include "shader/resolve_msaa_color_4x.hlsl.deko3d.h"
+#include "shader/resolve_msaa_color_8x.hlsl.deko3d.h"
+#include "shader/resolve_msaa_depth_2x.hlsl.deko3d.h"
+#include "shader/resolve_msaa_depth_4x.hlsl.deko3d.h"
+#include "shader/resolve_msaa_depth_8x.hlsl.deko3d.h"
+#include "shader/deko3d/ui_rects_vs.h"
+#include "shader/deko3d/ui_start_ps.h"
+#include "shader/deko3d/post_dof_alpha_ps.h"
+#include "shader/deko3d/post_dof_alpha_short_ps.h"
+#include "shader/deko3d/post_dof_alpha_sky_ps.h"
+#include "shader/deko3d/post_dof_alpha_sky_short_ps.h"
+#include "shader/deko3d/post_dof_mix_focus_ps.h"
+#include "shader/deko3d/post_dof_mix_ps.h"
+#include "shader/deko3d/post_dof_mix_sky_focus_ps.h"
+#include "shader/deko3d/post_dof_mix_sky_ps.h"
+#include "shader/deko3d/post_downsample_24_ps.h"
+#include "shader/deko3d/post_downsample_48_ps.h"
+#include "shader/deko3d/post_downsample_96_ps.h"
+#include "shader/deko3d/post_glow_dof_ps.h"
+#include "shader/deko3d/post_glow_dof_short_ps.h"
+#include "shader/deko3d/post_glow_dof_sky_ps.h"
+#include "shader/deko3d/post_glow_dof_sky_short_ps.h"
+#include "shader/deko3d/post_light_shaft_ps.h"
+#include "shader/deko3d/post_light_shaft_regs_ps.h"
+#include "shader/deko3d/post_motion_blur_every_ps.h"
+#include "shader/deko3d/post_motion_blur_ps.h"
+#include "shader/deko3d/post_motion_blur_regs_ps.h"
+#include "shader/deko3d/post_motion_blur_unseen_ps.h"
+#include "shader/deko3d/post_star_12_regs_ps.h"
+#include "shader/deko3d/post_star_15_regs_ps.h"
+#endif
 
 #ifdef _WIN32
 extern "C"
@@ -188,120 +182,17 @@ extern "C"
 }
 #endif
 
+#ifdef UNLEASHED_RECOMP_D3D12
 namespace plume
 {
-#ifdef UNLEASHED_RECOMP_D3D12
     extern std::unique_ptr<RenderInterface> CreateD3D12Interface();
-#endif
-#ifdef SDL_VULKAN_ENABLED
-    extern std::unique_ptr<RenderInterface> CreateVulkanInterface(RenderWindow sdlWindow);
-#else
-    extern std::unique_ptr<RenderInterface> CreateVulkanInterface();
-#endif
-
-    static std::unique_ptr<RenderInterface> CreateVulkanInterfaceWrapper() {
-#if defined(__SWITCH__)
-        const auto userPath = GetUserPath();
-        SwitchFrameGenerationConfig frameGeneration;
-        frameGeneration.enabled = Config::FrameGeneration;
-        frameGeneration.shaderPath = (userPath / "lsfg" / "Lossless.dll").string();
-        frameGeneration.pipelineCachePath = (userPath / "cache" / "lsfg-vk-pipeline-cache.bin").string();
-        frameGeneration.flowScale = Config::FrameGenerationFlowScale;
-        frameGeneration.performanceMode = Config::FrameGenerationPerformanceMode;
-        ConfigureSwitchFrameGeneration(frameGeneration);
-
-        if (Config::SwitchPipelineCache)
-        {
-            // Persistent VkPipelineCache (plume-switch-perf.patch). The tag invalidates the file
-            // whenever the NRO changes: the Mesa driver is linked into it and on Horizon its
-            // pipeline cache UUID does not necessarily change between driver builds.
-            std::error_code ec;
-            const auto cacheDirectory = userPath / "cache";
-            std::filesystem::create_directories(cacheDirectory, ec);
-
-            const auto cachePath = cacheDirectory / "pipelines.bin";
-            std::string buildTag;
-            if (UNLEASHED_RECOMP_SWITCH_DRIVER_ID[0] != '\0')
-            {
-                // Round 9: keyed by the driver linked in (the SHA-256 of its library), so the cache survives
-                // rebuilds of the rest of the NRO; the driver keys its own entries by everything a pipeline is made
-                // of, so entries of changed shaders or states are simply not found.
-                buildTag = fmt::format("driver|{}", UNLEASHED_RECOMP_SWITCH_DRIVER_ID);
-
-                // The round-8 test builds wrote theirs (the pipelines.bin handed back from that round) under a key
-                // made from their NRO, with this same driver.
-                if (strcmp(UNLEASHED_RECOMP_SWITCH_DRIVER_ID, "98c8b89562db4b10de1f345245b1386e602b32ff8fda8b833e46a673846212cf") == 0)
-                    ConfigureVulkanPipelineCacheLegacyKey(0x4901F4390434165AULL);
-            }
-            else
-            {
-                buildTag = fmt::format("{}|{}|{}", g_versionString, g_commitHash, __DATE__ " " __TIME__);
-                const auto nroSize = std::filesystem::file_size(os::process::GetExecutablePath(), ec);
-                if (!ec)
-                    buildTag += fmt::format("|{}", nroSize);
-            }
-
-            // Mesa's disk cache (sdmc:/.mesa) only duplicates this one and writes every new shader to
-            // the SD card again from its own threads. Its key is the driver's build id, i.e. the Mesa
-            // commit, which a rebuilt driver with local changes keeps: it could hand back shaders
-            // compiled by an older driver. Must be set before the instance is created.
-            setenv("MESA_SHADER_CACHE_DISABLE", "true", 1);
-
-            ConfigureVulkanPipelineCache(cachePath.string(), buildTag);
-        }
-
-        SetVulkanPreciseBarriers(Config::SwitchPreciseBarriers);
-
-        // Driver switches that have their own [Switch] option. SwitchMesaEnvironment, applied next,
-        // overrides any of them.
-        if (Config::SwitchZcullGreater)
-            setenv("NVK_ZCULL", "greater", 1);
-        setenv("NVK_LINK_VARYINGS", Config::SwitchLinkVaryings ? "1" : "0", 1);
-
-        // [Switch] SwitchMesaEnvironment = "NAME=value;NAME=value": driver switches such as the
-        // nfsmw-nx ones (NVK_SWITCH_DIBUJO, NVK_SWITCH_DYN_UBO_DELTA, NVK_COPY_ENGINE,
-        // NVK_SUBTILING_KNOB...), read by Mesa when the instance and device are created.
-        {
-            const std::string environment = Config::SwitchMesaEnvironment;
-            size_t start = 0;
-            while (start < environment.size())
-            {
-                size_t end = environment.find(';', start);
-                if (end == std::string::npos)
-                    end = environment.size();
-
-                const std::string entry = environment.substr(start, end - start);
-                const size_t equals = entry.find('=');
-                if (equals != std::string::npos && equals > 0)
-                {
-                    const std::string name = entry.substr(0, equals);
-                    const std::string value = entry.substr(equals + 1);
-                    setenv(name.c_str(), value.c_str(), 1);
-                    fprintf(stderr, "Mesa environment: %s=%s\n", name.c_str(), value.c_str());
-                }
-
-                start = end + 1;
-            }
-        }
-#endif
-#ifdef SDL_VULKAN_ENABLED
-        return CreateVulkanInterface(GameWindow::s_renderWindow);
-#else
-        return CreateVulkanInterface();
-#endif
-    }
 }
+#endif
 
 #if defined(__SWITCH__) && defined(SPEC_CONSTANT_CONSTANTS_UBO)
-// Shader constants read from dynamic uniform buffers (set 4) instead of through 64-bit
-// pointers. NVK promotes dynamic UBOs to hardware constant banks, also on Maxwell; the pointer
-// path compiles to global memory loads. Output is bit-identical: the same upload-buffer bytes are
-// read either way. Needs patches/XenosRecomp-switch-perf.patch and a regenerated shader cache;
-// with an old shader cache the bit is simply ignored by the shaders. See docs/SWITCH-PERFORMANCE.md.
+// Shader constants in uniform buffers (set 4), a hardware constant bank on the Switch's GPU.
 #define UNLEASHED_RECOMP_CONSTANTS_UBO
 static constexpr uint32_t CONSTANTS_UBO_SET_INDEX = 4;
-static bool g_constantsUbo = false;        // Decided once in CreateHostDevice, before the pipeline layout.
-static uint32_t g_constantsUboSpecBit = 0; // SPEC_CONSTANT_CONSTANTS_UBO when enabled.
 static RenderDescriptorSetBuilder g_constantsUboSetBuilder;
 #endif
 
@@ -316,10 +207,18 @@ static uint32_t g_textureSizeSpecBits = 0;
 #define UNLEASHED_RECOMP_SHADER_SPECIALIZATION
 // SPEC_CONSTANT_SHADOW_GATHER and/or SPEC_CONSTANT_SHADOW_GATHER_VERIFY, ORed into every pipeline.
 static uint32_t g_shadowGatherSpecBits = 0;
-// SPEC_CONSTANT_RELATIVE_FROM_MEMORY for the vertex shaders that have a0-indexed constant arrays.
-static bool g_relativeFromMemory = false;
 // Pipelines of vertex shaders that branch on mrgHasBone get a variant for the value of the draw.
 static bool g_bonesSpecialization = false;
+// [deko3d] SwitchDeko3DDarkLights: bits of the pixel shader's constant (tools/deko3d/port_passes.py, pass dark; pack_shaders.py puts them
+// into the masks of the shaders that test them). The eye light's colours are black in this draw; and how many of the four local lights are,
+// counted from the last one.
+static constexpr uint32_t SPEC_CONSTANT_EYE_LIGHT_DARK = 1u << 26;
+static constexpr uint32_t SPEC_CONSTANT_LOCAL_LIGHTS_DARK_SHIFT = 27;
+static constexpr uint32_t SPEC_CONSTANT_DARK_LIGHTS = SPEC_CONSTANT_EYE_LIGHT_DARK | 7u << SPEC_CONSTANT_LOCAL_LIGHTS_DARK_SHIFT;
+static bool g_darkLights = false;
+static uint32_t g_darkLightBits = 0; // Of the pixel constants now set.
+static bool IsBlack(uint32_t pixelConstant);
+static uint32_t DarkLightBits();
 // Unused oC0 components (SPEC_CONSTANT_UNUSED_COLOR_SHIFT) and vertex outputs (constants 1-3).
 static bool g_trimPixelOutputs = false;
 static bool g_trimVertexOutputs = false;
@@ -421,6 +320,8 @@ struct PipelineState
     uint32_t specConstants = 0;
     // [Switch] SwitchCoverageHandOver: the variant that also writes 1 to a stencil buffer of its own.
     uint8_t coverageStencil = 0;
+    // [Switch] SwitchLsfgSceneOnly: the variant whose alpha says what is left of the scene (InterfaceLayer).
+    uint8_t interfaceLayer = 0;
 };
 #pragma pack(pop)
 
@@ -429,7 +330,6 @@ struct UploadAllocation
     const RenderBuffer* buffer;
     uint64_t offset;
     uint8_t* memory;
-    uint64_t deviceAddress;
     RenderDescriptorSet* constantsSet = nullptr; // Set 4 addressing the upload buffer of this allocation.
 };
 
@@ -447,11 +347,14 @@ struct SharedConstants
     // Bit s: the texture and sampler of 2D slot s make a gather return exactly the texels of point
     // fetches (XenosRecomp-switch-perf.patch, SPEC_CONSTANT_SHADOW_GATHER).
     uint32_t gatherableSlots{};
-    uint32_t padding[2]{}; // 288 bytes (18 float4), the original fields padded to a float4 boundary.
+    float halfTexel[2]{}; // [deko3d] HalfTexel: 0.5 / textureSizes[HALF_TEXEL_SLOT] (port_passes.py, halftexel). 288 bytes (18 float4) to here.
     float textureSizes[16][2]{}; // Size of the 2D texture bound to each slot (XenosRecomp-switch-perf.patch).
 };
 
+static constexpr uint32_t HALF_TEXEL_SLOT = 13; // The scene's shadow map.
+static_assert(offsetof(SharedConstants, halfTexel) == 17 * 16 + 8, "The pass halftexel reads float4 17, z and w.");
 static_assert(sizeof(SharedConstants) == 416, "shader_common.h declares the shared block as float4 v[26].");
+static_assert(offsetof(SharedConstants, samplerIndices) == 48 * 4, "PushedConstants::Push puts the samplers over the 48 texture words before them.");
 static_assert(offsetof(SharedConstants, gatherableSlots) == 276, "XenosRecomp reads g_GatherableSlots at byte 276.");
 static_assert(offsetof(SharedConstants, textureSizes) == 288, "XenosRecomp reads the texture sizes at byte 288 + slot * 8.");
 
@@ -570,10 +473,11 @@ static Profiler g_swapChainAcquireProfiler;
 static bool g_profilerVisible;
 static bool g_profilerWasToggled;
 
-#ifdef UNLEASHED_RECOMP_D3D12
-static bool g_vulkan = false;
+// The Switch draws with deko3d, Windows with Direct3D 12.
+#if defined(__SWITCH__)
+static constexpr bool g_deko3d = true;
 #else
-static constexpr bool g_vulkan = true;
+static constexpr bool g_deko3d = false;
 #endif
 
 static bool g_triangleStripWorkaround = false;
@@ -613,8 +517,7 @@ static constexpr uint32_t PASS_PROFILER_MAX_PASSES = 160;
 // are printed after each pass table. The timestamps are written at the end of the pipeline without
 // draining it, so draws that overlap share their time; the flush in front of every timestamp costs
 // some GPU time, so the totals read higher than with the pass profiler alone. Shaders are named by
-// the hash of their Xbox 360 code and by the start of the BLAKE3 of their SPIR-V, which the driver's
-// NVK_SHADER_STATS lines print as well. Timestamps go to pools of 128 so that only the unused tail of
+// the hash of their Xbox 360 code. Timestamps go to pools of 128 so that only the unused tail of
 // the last pool has to be written at the end of the frame (plume reads whole pools).
 static constexpr uint32_t DRAW_PROFILER_POOL_SIZE = 128;
 static constexpr uint32_t DRAW_PROFILER_MAX_POOLS = 32; // Up to 4096 draws per frame.
@@ -640,7 +543,8 @@ enum : uint32_t
     PASS_PROFILER_COPIES_AT_CLEAR = 2,    // the surface was about to be cleared
     PASS_PROFILER_COPIES_AT_PRESENT = 3,  // end of the frame
     PASS_PROFILER_COPIES_OTHER = 4,       // the surface went away, or the texture got a CPU update
-    PASS_PROFILER_KINDS = 5
+    PASS_PROFILER_DEPTH_PREPASS = 5,      // not a copy: SwitchDepthPrepass's draws
+    PASS_PROFILER_KINDS = 6
 };
 
 struct PassProfilerPass
@@ -650,6 +554,7 @@ struct PassProfilerPass
     uint32_t samples;
     uint32_t draws;
     uint32_t kind;
+    const char* step; // SwitchGpuPassSteps: which of the port's own passes, or nullptr.
 };
 
 struct DrawProfilerDraw
@@ -658,17 +563,46 @@ struct DrawProfilerDraw
     uint32_t state;
     uint64_t vertexShader;
     uint64_t pixelShader;
-    uint32_t vertexSpirv;
-    uint32_t pixelSpirv;
     uint32_t count; // Vertices or indices, times instances.
+};
+
+// Round 13: what the render thread did in one frame, from its report counters (PassProfilerReadCounters), for
+// the slow-frame part of the report.
+struct PassProfilerCounters
+{
+    uint64_t resolveCopies = 0;
+    uint64_t resolvePixels = 0;
+    uint64_t textureUpdates = 0;
+    uint64_t bufferUnlocks = 0;
+    uint64_t barrierBatches = 0;
+    uint64_t midPassBarrierBatches = 0;
+    uint64_t constantBytes = 0;
+    uint64_t pipelines = 0;
+    double pipelineMs = 0.0;
+
+    void Add(const PassProfilerCounters& other)
+    {
+        resolveCopies += other.resolveCopies;
+        resolvePixels += other.resolvePixels;
+        textureUpdates += other.textureUpdates;
+        bufferUnlocks += other.bufferUnlocks;
+        barrierBatches += other.barrierBatches;
+        midPassBarrierBatches += other.midPassBarrierBatches;
+        constantBytes += other.constantBytes;
+        pipelines += other.pipelines;
+        pipelineMs += other.pipelineMs;
+    }
 };
 
 struct PassProfilerFrame
 {
     std::unique_ptr<RenderQueryPool> queries;
+    std::unique_ptr<RenderQueryPool> pixelQueries; // SwitchGpuPixelCounters: PIXEL_COUNTERS entries for each timestamp of a pass
     std::vector<PassProfilerPass> passes;
     std::unique_ptr<RenderQueryPool> drawQueries[DRAW_PROFILER_MAX_POOLS];
+    std::unique_ptr<RenderQueryPool> drawPixelQueries; // and for each draw's
     std::vector<DrawProfilerDraw> draws;
+    PassProfilerCounters counters; // Round 13: this frame's share of the report counters.
     bool recorded = false;
 };
 
@@ -678,6 +612,7 @@ struct PassProfilerTotal
     uint32_t ordinal = 0;
     double gpuMs = 0.0;
     uint64_t draws = 0;
+    uint64_t shaded = 0, passed = 0, vertices = 0; // SwitchGpuPixelCounters
 };
 
 struct DrawProfilerKey
@@ -687,7 +622,6 @@ struct DrawProfilerKey
     uint32_t samples;
     uint32_t ordinal;
     uint64_t vertexShader, pixelShader;
-    uint32_t vertexSpirv, pixelSpirv;
     uint32_t state;
 
     bool operator==(const DrawProfilerKey&) const = default;
@@ -706,7 +640,6 @@ struct DrawProfilerKeyHash
             (uint64_t(key.samples) << 32) | key.ordinal,
             key.vertexShader,
             key.pixelShader,
-            (uint64_t(key.vertexSpirv) << 32) | key.pixelSpirv,
             key.state
         };
         return XXH3_64bits(words, sizeof(words));
@@ -718,6 +651,9 @@ struct DrawProfilerTotal
     double gpuMs = 0.0;
     uint64_t draws = 0;
     uint64_t count = 0;
+    uint64_t shaded = 0, passed = 0, vertices = 0; // SwitchGpuPixelCounters
+    uint64_t outsideDraws = 0, outsideCount = 0;   // of them: draws of which nothing was left after clipping, and their indices
+    uint64_t hiddenDraws = 0, hiddenCount = 0;     // other draws that passed no sample
 };
 
 static bool g_passProfilerEnabled;
@@ -774,10 +710,97 @@ static uint64_t g_profilerDeadCopiesSkipped;  // Round 9: SwitchSkipDeadCopies (
 static uint64_t g_profilerDeadCopiesRead;
 static uint64_t g_profilerDeadCopiesUnknown;
 static uint64_t g_profilerDeadCopyWaitUs;
+static uint64_t g_profilerSubmitCopiesDropped; // Round 15: SwitchSubmitTimeCopies, copies decided at submit to draw nothing
+static uint64_t g_profilerSubmitCopiesKept;    // Round 15: and the ones decided to draw
+static uint64_t g_profilerReadOnlyDepthDraws;  // Round 15: SwitchReadOnlyDepthSampling, draws with their depth read-only
+static uint64_t g_profilerDepthAliasRestores;  // Round 15: SwitchDepthRestoreAlias, restore draws not made
+static uint64_t g_profilerSampledSlotDraws;    // Round 15: SwitchSampledSlotResolves, draws leaving the copy pending
+static uint64_t g_profilerDepthAliasDraws;     // Round 15: draws tested against the source instead
+static uint64_t g_profilerDepthAliasCopies;    // Round 15: copies made when the two would have differed
 static uint64_t g_profilerNoOpDraws;
 static uint64_t g_profilerPipelineCacheHits;
+// Round 12: pipelines the render thread had to create when a draw needed them (FindOrCreateGraphicsPipeline), and the
+// time it spent on them: a draw cannot be recorded before its pipeline exists, so this time stalls the frame.
+static uint32_t g_profilerRenderThreadPipelines;
+static double g_profilerRenderThreadPipelineMs;
+static double g_profilerRenderThreadPipelineLongestMs;
 static uint64_t g_profilerSamplerCacheHits;
 static std::atomic<uint64_t> g_profilerStatesSkipped;
+
+#include <gpu/scene_passes.h>
+#include <gpu/lean_streams.h>
+#include <gpu/unseen_walk.h>
+#include <gpu/walk_judge.h>
+
+// Round 13: [Switch] SwitchGpuSlowFrameMs, the GPU counterpart of the CPU profiler's slow frames: every frame
+// whose GPU time (frame start to end timestamp) reaches the threshold also goes into totals of its own, per
+// pass and (with the draw profiler) per draw group, so the report can say which passes grow in those frames
+// and by how much, next to the same passes over all frames. The three slowest frames of each report are
+// listed whole. 0 turns it off.
+static double g_gpuSlowFrameMs;
+static PassProfilerCounters g_passProfilerFrameStart; // The counters when the frame being recorded began.
+static PassProfilerCounters g_gpuAllCounters;
+static PassProfilerCounters g_gpuSlowCounters;
+static uint64_t g_gpuAllDraws;
+static uint64_t g_gpuSlowDraws;
+static uint32_t g_gpuSlowFrames;
+static double g_gpuSlowFrameMsSum;
+static double g_gpuSlowFrameLongestMs;
+static uint32_t g_passProfilerFrameNumber;      // Frames collected since the start, for the slowest-frame lines.
+static std::vector<PassProfilerTotal> g_gpuSlowPassTotals;
+static ankerl::unordered_dense::map<DrawProfilerKey, DrawProfilerTotal, DrawProfilerKeyHash> g_drawProfilerSlowTotals;
+
+static const std::chrono::steady_clock::time_point g_passProfilerStartTime = std::chrono::steady_clock::now();
+
+struct GpuSlowFrame
+{
+    double ms = 0.0;
+    double seconds = 0.0; // Since the start of the game, when the frame's timestamps were read.
+    uint32_t frameNumber = 0;
+    uint64_t draws = 0;
+    PassProfilerCounters counters;
+    std::string passes; // Its most expensive passes, formatted when the frame is taken.
+};
+
+static std::vector<GpuSlowFrame> g_gpuSlowestFrames; // At most GPU_SLOW_FRAMES_LISTED, slowest first.
+static constexpr size_t GPU_SLOW_FRAMES_LISTED = 3;
+
+// Report counters keep counting over the report, so a frame's share is the difference between its end and its
+// start; a report that resets them in between (only possible when Present runs on the game's thread) leaves the
+// end value as the frame's share.
+static PassProfilerCounters PassProfilerReadCounters()
+{
+    PassProfilerCounters counters;
+    for (uint64_t count : g_profilerResolveCopies)
+        counters.resolveCopies += count;
+    counters.resolvePixels = g_profilerResolvePixels;
+    counters.textureUpdates = g_profilerTextureUpdates;
+    counters.bufferUnlocks = g_profilerStreamedBuffers + g_profilerCopiedBuffers;
+    counters.barrierBatches = g_profilerBarrierBatches;
+    counters.midPassBarrierBatches = g_profilerMidPassBarrierBatches;
+    counters.constantBytes = g_profilerConstantBytes;
+    counters.pipelines = g_profilerRenderThreadPipelines;
+    counters.pipelineMs = g_profilerRenderThreadPipelineMs;
+    return counters;
+}
+
+static PassProfilerCounters PassProfilerCountersSince(const PassProfilerCounters& start)
+{
+    const PassProfilerCounters end = PassProfilerReadCounters();
+    auto since = [](auto value, auto begin) { return value >= begin ? value - begin : value; };
+
+    PassProfilerCounters counters;
+    counters.resolveCopies = since(end.resolveCopies, start.resolveCopies);
+    counters.resolvePixels = since(end.resolvePixels, start.resolvePixels);
+    counters.textureUpdates = since(end.textureUpdates, start.textureUpdates);
+    counters.bufferUnlocks = since(end.bufferUnlocks, start.bufferUnlocks);
+    counters.barrierBatches = since(end.barrierBatches, start.barrierBatches);
+    counters.midPassBarrierBatches = since(end.midPassBarrierBatches, start.midPassBarrierBatches);
+    counters.constantBytes = since(end.constantBytes, start.constantBytes);
+    counters.pipelines = since(end.pipelines, start.pipelines);
+    counters.pipelineMs = since(end.pipelineMs, start.pipelineMs);
+    return counters;
+}
 
 // Round 8: the statistics the game's thread counts (it is their only writer) without an atomic read-modify-write
 // (a load/store-exclusive loop on the Cortex-A57) per render state and draw; the report on the render thread
@@ -810,6 +833,12 @@ static uint32_t g_profilerFrameTimeFrames;
 // SwitchPresentOnRenderThread: the render thread adds its present, GPU and acquire times, and reports.
 static std::mutex g_frameTimesMutex;
 static bool g_presentOnRenderThread = false; // See PresentOnRenderThread.
+// SwitchPresentWithoutRecordWait (with SwitchPresentOnRenderThread): see Video::Present.
+static bool g_presentWithoutRecordWait = false;
+static bool g_presentTailWaitFix = true; // SwitchPresentTailWaitFix (WaitForPresentTail)
+static std::atomic<uint64_t> g_presentTailLockWaitNanoseconds{ 0 };
+// Round 13, SwitchPerResourceLockWait: see WaitForPendingUnlocks.
+static bool g_perResourceLockWait = false;
 // What the resolve copies about to be recorded are due to (set by the callers).
 static uint32_t g_resolveCopyTrigger = PASS_PROFILER_COPIES_BEFORE_DRAW;
 // Render commands the render thread has taken off its queue (only it writes this), for the stall
@@ -882,16 +911,51 @@ static void WriteReportAsync(std::string report)
     writer->condition.notify_one();
 }
 
-static void PassProfilerOpen(const PassProfilerPass& pass)
+// SwitchGpuPixelCounters: the GPU's counters of shaded pixels, passed samples and shaded vertices, beside timestamp `index`.
+static constexpr uint32_t PIXEL_COUNTERS = 4;
+static void WritePixelCounters(RenderCommandList* commandList, const RenderQueryPool* pool, uint32_t index)
+{
+    if (pool == nullptr)
+        return;
+
+    plume::Deko3DReportCounter(commandList, pool, index * PIXEL_COUNTERS, 10); // DkCounter_FragmentShaderInvocations
+    plume::Deko3DReportCounter(commandList, pool, index * PIXEL_COUNTERS + 1, 2); // DkCounter_SamplesPassed
+    plume::Deko3DReportCounter(commandList, pool, index * PIXEL_COUNTERS + 2, 6); // DkCounter_VertexShaderInvocations
+    plume::Deko3DReportCounter(commandList, pool, index * PIXEL_COUNTERS + 3, 14); // DkCounter_ClipperOutputPrimitives
+}
+
+// The pass's place in the frame's list. `list`: the command list that begins it, if not the frame's (SwitchDepthPrepass).
+static uint32_t PassProfilerOpen(const PassProfilerPass& pass, RenderCommandList* list = nullptr)
 {
     auto& frame = g_passProfilerFrames[g_frame];
     if (!g_passProfilerEnabled || frame.passes.size() >= PASS_PROFILER_MAX_PASSES)
-        return;
+        return UINT32_MAX;
 
     // Timestamp k opens pass k (and closes pass k - 1).
-    g_commandLists[g_frame]->writeTimestamp(frame.queries.get(), uint32_t(frame.passes.size()));
+    const uint32_t index = uint32_t(frame.passes.size());
+    if (list == nullptr)
+        list = g_commandLists[g_frame].get();
+    list->writeTimestamp(frame.queries.get(), index);
+    WritePixelCounters(list, frame.pixelQueries.get(), index);
     frame.passes.push_back(pass);
+    return index;
 }
+
+#if defined(__SWITCH__)
+// SwitchGpuPassSteps: a line of its own for a pass of the port's own; nullptr: what comes after the last of them.
+static void PassProfilerStep(const char* name)
+{
+    auto& frame = g_passProfilerFrames[g_frame];
+    if (!g_passProfilerEnabled || frame.passes.empty())
+        return;
+
+    PassProfilerPass pass = frame.passes.back();
+    pass.draws = 0;
+    pass.kind = PASS_PROFILER_PASS;
+    pass.step = name != nullptr ? name : "(after them)";
+    PassProfilerOpen(pass);
+}
+#endif
 
 static void PassProfilerBeginFrame()
 {
@@ -904,6 +968,7 @@ static void PassProfilerBeginFrame()
         return;
 
     g_commandLists[g_frame]->resetQueryPool(frame.queries.get(), 0, PASS_PROFILER_MAX_PASSES + 1);
+    g_passProfilerFrameStart = PassProfilerReadCounters();
 
     // Queries may only be reset outside render passes, so every pool is reset here.
     if (g_drawProfilerEnabled)
@@ -978,6 +1043,14 @@ struct FrameLog
 };
 
 static FrameLog g_frameLog; // Render thread only.
+
+// The draw being recorded, for what is told about it (LastCopyCannotBeMadeAgain).
+struct DrawNow
+{
+    const char* kind = "";
+    uint32_t count = 0;
+};
+static DrawNow g_drawNow;
 static bool g_frameLogEnabled = false;
 
 static const char* PassProfilerFormatName(RenderFormat format);
@@ -1066,7 +1139,7 @@ static void FrameLogCopy(const GuestSurface* surface, const GuestTexture* textur
     if (!g_frameLog.active)
         return;
 
-    static constexpr const char* TRIGGERS[] = { "", "before-draw", "at-clear", "at-present", "other" };
+    static constexpr const char* TRIGGERS[] = { "", "before-draw", "at-clear", "at-present", "other", "(pre-pass)" };
     AppendFormat(g_frameLog.text, "[frame] X %s", trigger < std::size(TRIGGERS) ? TRIGGERS[trigger] : "?");
     FrameLogSurface(g_frameLog.text, "from", surface);
     FrameLogSurface(g_frameLog.text, "to", texture);
@@ -1096,6 +1169,7 @@ static uint64_t DrawProfilerShaderId(const GuestShader* shader);
 // `skipped`: why the draw was not recorded, or nullptr.
 static void FrameLogDraw(const char* kind, uint32_t count, const char* skipped)
 {
+    g_drawNow = { kind, count };
     if (!g_frameLog.active)
         return;
 
@@ -1112,6 +1186,15 @@ static void FrameLogDraw(const char* kind, uint32_t count, const char* skipped)
         g_frameLog.text += " alphatest";
     if (state.enableAlphaToCoverage)
         g_frameLog.text += " a2c";
+
+    // The colours of the eye light (diffuse, specular) and of the local lights 0-3: z black, w intensity 0, + neither.
+    if (state.pixelShader != nullptr && state.pixelShader->shaderCacheEntry != nullptr &&
+        (state.pixelShader->shaderCacheEntry->specConstantsMask & SPEC_CONSTANT_DARK_LIGHTS) != 0)
+    {
+        g_frameLog.text += " lights ";
+        for (const uint32_t c : { 58, 59, 39, 43, 47, 51 })
+            g_frameLog.text += IsBlack(c) ? 'z' : c >= 58 && (g_pixelShaderConstants[c * 4 + 3] << 1) == 0 ? 'w' : '+';
+    }
 
     for (uint32_t slot = 0; slot < std::size(g_textures); slot++)
     {
@@ -1164,7 +1247,6 @@ static void DrawProfilerAfterDraw(uint32_t count, bool instanced)
     draw.pass = uint32_t(frame.passes.size() - 1);
     draw.count = count;
     draw.vertexShader = DrawProfilerShaderId(state.vertexShader);
-    draw.vertexSpirv = state.vertexShader != nullptr ? state.vertexShader->spirvBlake3 : 0;
 
     // The same test as CreateGraphicsPipeline's depth-only pipelines without a fragment stage.
     if (state.pixelShader == nullptr || (!colorWrites && depthTest && !state.enableAlphaToCoverage && !alphaTest &&
@@ -1175,7 +1257,6 @@ static void DrawProfilerAfterDraw(uint32_t count, bool instanced)
     else
     {
         draw.pixelShader = DrawProfilerShaderId(state.pixelShader);
-        draw.pixelSpirv = state.pixelShader->spirvBlake3;
     }
 
     if (colorWrites && state.alphaBlendEnable)
@@ -1194,6 +1275,7 @@ static void DrawProfilerAfterDraw(uint32_t count, bool instanced)
 
     const uint32_t index = uint32_t(frame.draws.size());
     g_commandLists[g_frame]->writeTimestamp(frame.drawQueries[index / DRAW_PROFILER_POOL_SIZE].get(), index % DRAW_PROFILER_POOL_SIZE);
+    WritePixelCounters(g_commandLists[g_frame].get(), frame.drawPixelQueries.get(), index);
     frame.draws.push_back(draw);
 }
 
@@ -1204,10 +1286,11 @@ static void PassProfilerEndFrame()
         return;
 
     // Closing timestamp of the last pass. The unused slots get one too: plume reads the whole pool,
-    // and an unwritten query would make the read fail (VK_NOT_READY). They are written back to back
+    // and an unwritten query would read as an old value. They are written back to back
     // after the frame's work, so they cost next to nothing.
     for (uint32_t i = uint32_t(frame.passes.size()); i <= PASS_PROFILER_MAX_PASSES; i++)
         g_commandLists[g_frame]->writeTimestamp(frame.queries.get(), i);
+    WritePixelCounters(g_commandLists[g_frame].get(), frame.pixelQueries.get(), uint32_t(frame.passes.size()));
 
     // The same for the tail of the last draw pool in use; later pools are not read.
     if (g_drawProfilerEnabled && !frame.draws.empty())
@@ -1218,6 +1301,7 @@ static void PassProfilerEndFrame()
             g_commandLists[g_frame]->writeTimestamp(pool, i);
     }
 
+    frame.counters = PassProfilerCountersSince(g_passProfilerFrameStart);
     frame.recorded = true;
 }
 
@@ -1227,6 +1311,7 @@ static const char* PassProfilerFormatName(RenderFormat format)
     {
     case RenderFormat::UNKNOWN: return "-";
     case RenderFormat::R16G16B16A16_FLOAT: return "RGBA16F";
+    case RenderFormat::R11G11B10_FLOAT: return "RG11B10";
     case RenderFormat::R8G8B8A8_UNORM: return "RGBA8";
     case RenderFormat::B8G8R8A8_UNORM: return "BGRA8";
     case RenderFormat::R16G16_FLOAT: return "RG16F";
@@ -1237,14 +1322,13 @@ static const char* PassProfilerFormatName(RenderFormat format)
     }
 }
 
-static std::string DrawProfilerShaderName(uint64_t id, uint32_t spirv)
+static std::string DrawProfilerShaderName(uint64_t id)
 {
-    // Hand-written shader, named by its address (game shaders have a SPIR-V hash, and half of their
-    // cache hashes have the top bit set too).
-    if ((id >> 63) != 0 && spirv == 0)
+    // Hand-written shader: its address, with the top bit set (DrawProfilerShaderId).
+    if ((id >> 48) == 0x8000)
         return fmt::format("port:{:04X}", uint32_t(id & 0xFFFF));
 
-    return fmt::format("{:016X}/{:08x}", id, spirv);
+    return fmt::format("{:016X}", id);
 }
 
 // The draw groups of the most expensive passes, after the pass table (which is sorted by then).
@@ -1252,7 +1336,7 @@ static void DrawProfilerPrint(double frames, std::string& report)
 {
     static constexpr const char* Z_FUNC_NAMES[] = { "noZ", "never", "<", "==", "<=", ">", "!=", ">=", "always" };
     static constexpr size_t MAX_PASSES = 16;
-    static constexpr size_t MAX_GROUPS = 16;
+    static constexpr size_t MAX_GROUPS = 48;
 
     std::vector<std::pair<const DrawProfilerKey*, const DrawProfilerTotal*>> groups;
     groups.reserve(g_drawProfilerTotals.size());
@@ -1299,11 +1383,11 @@ static void DrawProfilerPrint(double frames, std::string& report)
 
             const uint32_t zFunc = std::min<uint32_t>(key->state >> DRAW_PROFILER_Z_FUNC_SHIFT, std::size(Z_FUNC_NAMES) - 1);
             const std::string pixelShader = (key->state & DRAW_PROFILER_NO_PIXEL_SHADER) != 0 ?
-                std::string("none") : DrawProfilerShaderName(key->pixelShader, key->pixelSpirv);
+                std::string("none") : DrawProfilerShaderName(key->pixelShader);
 
             AppendFormat(report, "  %6.3f ms %6.1f draws %8.0f verts  ps %-25s vs %-25s z%s%s%s%s%s%s%s\n",
                 ms, double(total->draws) / frames, double(total->count) / frames,
-                pixelShader.c_str(), DrawProfilerShaderName(key->vertexShader, key->vertexSpirv).c_str(),
+                pixelShader.c_str(), DrawProfilerShaderName(key->vertexShader).c_str(),
                 Z_FUNC_NAMES[zFunc],
                 (key->state & DRAW_PROFILER_Z_WRITE) != 0 ? " zwrite" : "",
                 (key->state & DRAW_PROFILER_BLEND) != 0 ? " blend" : "",
@@ -1311,6 +1395,17 @@ static void DrawProfilerPrint(double frames, std::string& report)
                 (key->state & DRAW_PROFILER_ALPHA_TO_COVERAGE) != 0 ? " a2c" : "",
                 (key->state & DRAW_PROFILER_REVERSE_Z) != 0 ? " reverseZ" : "",
                 (key->state & DRAW_PROFILER_INSTANCED) != 0 ? " instanced" : "");
+            if (total->shaded != 0 || total->passed != 0 || total->vertices != 0)
+            {
+                AppendFormat(report, "             %.3f M pixels shaded, %.3f M samples passed, %.1f K vertices shaded\n",
+                    double(total->shaded) / 1e6 / frames, double(total->passed) / 1e6 / frames, double(total->vertices) / 1e3 / frames);
+            }
+            if (total->outsideDraws + total->hiddenDraws != 0)
+            {
+                AppendFormat(report, "             no sample passed: %.1f draws outside the view, %.0f indices; %.1f other draws, %.0f indices\n",
+                    double(total->outsideDraws) / frames, double(total->outsideCount) / frames, double(total->hiddenDraws) / frames,
+                    double(total->hiddenCount) / frames);
+            }
         }
 
         if (otherGroups != 0)
@@ -1318,9 +1413,554 @@ static void DrawProfilerPrint(double frames, std::string& report)
     }
 }
 
+// The entry of `totals` for a pass description and its order among passes with that description.
+static PassProfilerTotal* FindPassTotal(std::vector<PassProfilerTotal>& totals, const PassProfilerPass& pass, uint32_t ordinal,
+    bool add)
+{
+    for (auto& candidate : totals)
+    {
+        const auto& p = candidate.pass;
+        if (candidate.ordinal == ordinal && p.width == pass.width && p.height == pass.height &&
+            p.colorFormat == pass.colorFormat && p.depthFormat == pass.depthFormat && p.samples == pass.samples &&
+            p.kind == pass.kind && p.step == pass.step)
+        {
+            return &candidate;
+        }
+    }
+
+    if (!add)
+        return nullptr;
+
+    totals.push_back(PassProfilerTotal{ pass, ordinal, 0.0, 0 });
+    return &totals.back();
+}
+
+// A pass as the pass table names it, without its time and draws.
+static std::string PassProfilerDescribe(const PassProfilerPass& p, uint32_t ordinal)
+{
+    if (p.kind != PASS_PROFILER_PASS)
+    {
+        static constexpr const char* TRIGGERS[] = { "", "before-draw", "at-clear", "at-present", "other", "(pre-pass)" };
+        return fmt::format("{}x{} {} x{} copies {} #{}", p.width, p.height,
+            PassProfilerFormatName(p.colorFormat != RenderFormat::UNKNOWN ? p.colorFormat : p.depthFormat), p.samples,
+            TRIGGERS[p.kind < PASS_PROFILER_KINDS ? p.kind : 0], ordinal);
+    }
+
+    if (p.width == 0)
+        return "frame start (no target)";
+    if (p.step != nullptr)
+        return fmt::format("{}x{} {} #{}", p.width, p.height, p.step, ordinal);
+
+    return fmt::format("{}x{} {} x{} depth {} #{}", p.width, p.height, PassProfilerFormatName(p.colorFormat), p.samples,
+        PassProfilerFormatName(p.depthFormat), ordinal);
+}
+
+// SwitchGpuSlowFrameMs: a frame at or over the threshold goes into the slow-frame totals, and into the list of the
+// report's slowest frames if it is one of them.
+static void PassProfilerTakeSlowFrame(const PassProfilerFrame& frame, const std::vector<uint32_t>& ordinals,
+    const std::vector<double>& passMs, uint64_t draws, double gpuFrameMs)
+{
+    g_gpuSlowFrames++;
+    g_gpuSlowFrameMsSum += gpuFrameMs;
+    g_gpuSlowFrameLongestMs = std::max(g_gpuSlowFrameLongestMs, gpuFrameMs);
+    g_gpuSlowCounters.Add(frame.counters);
+    g_gpuSlowDraws += draws;
+
+    for (size_t i = 0; i < frame.passes.size(); i++)
+    {
+        PassProfilerTotal* total = FindPassTotal(g_gpuSlowPassTotals, frame.passes[i], ordinals[i], true);
+        total->gpuMs += passMs[i];
+        total->draws += frame.passes[i].draws;
+    }
+
+    if (g_gpuSlowestFrames.size() == GPU_SLOW_FRAMES_LISTED && gpuFrameMs <= g_gpuSlowestFrames.back().ms)
+        return;
+
+    GpuSlowFrame slow;
+    slow.ms = gpuFrameMs;
+    slow.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_passProfilerStartTime).count();
+    slow.frameNumber = g_passProfilerFrameNumber;
+    slow.draws = draws;
+    slow.counters = frame.counters;
+
+    // Its six most expensive passes of 0.3 ms or more.
+    std::vector<size_t> order(frame.passes.size());
+    std::iota(order.begin(), order.end(), size_t(0));
+    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return passMs[a] > passMs[b]; });
+    for (size_t i = 0; i < order.size() && i < 6 && passMs[order[i]] >= 0.3; i++)
+    {
+        const size_t pass = order[i];
+        AppendFormat(slow.passes, "%s%.2f %s (%u draws)", i == 0 ? "" : ", ", passMs[pass],
+            PassProfilerDescribe(frame.passes[pass], ordinals[pass]).c_str(), frame.passes[pass].draws);
+    }
+
+    auto position = std::find_if(g_gpuSlowestFrames.begin(), g_gpuSlowestFrames.end(),
+        [&](const GpuSlowFrame& other) { return gpuFrameMs > other.ms; });
+    g_gpuSlowestFrames.insert(position, std::move(slow));
+    if (g_gpuSlowestFrames.size() > GPU_SLOW_FRAMES_LISTED)
+        g_gpuSlowestFrames.pop_back();
+}
+
+static std::string DrawProfilerStateText(uint32_t state)
+{
+    static constexpr const char* Z_FUNC_NAMES[] = { "noZ", "never", "<", "==", "<=", ">", "!=", ">=", "always" };
+    const uint32_t zFunc = std::min<uint32_t>(state >> DRAW_PROFILER_Z_FUNC_SHIFT, std::size(Z_FUNC_NAMES) - 1);
+    return fmt::format("z{}{}{}{}{}{}{}", Z_FUNC_NAMES[zFunc],
+        (state & DRAW_PROFILER_Z_WRITE) != 0 ? " zwrite" : "",
+        (state & DRAW_PROFILER_BLEND) != 0 ? " blend" : "",
+        (state & DRAW_PROFILER_ALPHA_TEST) != 0 ? " alphatest" : "",
+        (state & DRAW_PROFILER_ALPHA_TO_COVERAGE) != 0 ? " a2c" : "",
+        (state & DRAW_PROFILER_REVERSE_Z) != 0 ? " reverseZ" : "",
+        (state & DRAW_PROFILER_INSTANCED) != 0 ? " instanced" : "");
+}
+
+// The slow-frame part of the report: what the slow frames did more than the average frame, pass by pass (and draw
+// group by draw group), and the slowest frames whole.
+static void GpuSlowFramesPrint(double frames, std::string& report)
+{
+    if (g_gpuSlowFrames == 0)
+    {
+        AppendFormat(report, "[gpu slow frames] none of %.0f frames with a GPU frame of %.0f ms or more\n", frames, g_gpuSlowFrameMs);
+        return;
+    }
+
+    const double slowFrames = double(g_gpuSlowFrames);
+    AppendFormat(report, "[gpu slow frames] %u of %.0f frames with a GPU frame of %.0f ms or more (longest %.1f ms, average %.1f ms; "
+        "all frames %.2f ms)\n", g_gpuSlowFrames, frames, g_gpuSlowFrameMs, g_gpuSlowFrameLongestMs,
+        g_gpuSlowFrameMsSum / slowFrames, g_passProfilerFrameMs / frames);
+
+    const auto& s = g_gpuSlowCounters;
+    const auto& a = g_gpuAllCounters;
+    AppendFormat(report, "  per frame, slow vs all: %.0f vs %.0f draws, %.1f vs %.1f resolve copies (%.2f vs %.2f Mpixels), "
+        "%.1f vs %.1f texture updates, %.0f vs %.0f buffer unlocks, %.1f vs %.1f barrier batches (%.1f vs %.1f inside a pass), "
+        "%.0f vs %.0f KB of shader constants, %.2f vs %.2f pipelines created (%.2f vs %.2f ms)\n",
+        double(g_gpuSlowDraws) / slowFrames, double(g_gpuAllDraws) / frames,
+        double(s.resolveCopies) / slowFrames, double(a.resolveCopies) / frames,
+        double(s.resolvePixels) / 1e6 / slowFrames, double(a.resolvePixels) / 1e6 / frames,
+        double(s.textureUpdates) / slowFrames, double(a.textureUpdates) / frames,
+        double(s.bufferUnlocks) / slowFrames, double(a.bufferUnlocks) / frames,
+        double(s.barrierBatches) / slowFrames, double(a.barrierBatches) / frames,
+        double(s.midPassBarrierBatches) / slowFrames, double(a.midPassBarrierBatches) / frames,
+        double(s.constantBytes) / 1024.0 / slowFrames, double(a.constantBytes) / 1024.0 / frames,
+        double(s.pipelines) / slowFrames, double(a.pipelines) / frames, s.pipelineMs / slowFrames, a.pipelineMs / frames);
+
+    struct Row
+    {
+        std::string name;
+        double slowMs, allMs, slowDraws, allDraws;
+    };
+
+    std::vector<Row> rows;
+    for (const auto& slowTotal : g_gpuSlowPassTotals)
+    {
+        const PassProfilerTotal* all = FindPassTotal(g_passProfilerTotals, slowTotal.pass, slowTotal.ordinal, false);
+        rows.push_back(Row{ PassProfilerDescribe(slowTotal.pass, slowTotal.ordinal), slowTotal.gpuMs / slowFrames,
+            all != nullptr ? all->gpuMs / frames : 0.0, double(slowTotal.draws) / slowFrames,
+            all != nullptr ? double(all->draws) / frames : 0.0 });
+    }
+
+    std::sort(rows.begin(), rows.end(), [](const Row& x, const Row& y) { return x.slowMs - x.allMs > y.slowMs - y.allMs; });
+
+    AppendFormat(report, "  passes by the time they add in slow frames (ms per slow frame vs per frame over all frames):\n");
+    for (size_t i = 0; i < rows.size() && i < 16; i++)
+    {
+        const Row& row = rows[i];
+        if (i >= 4 && row.slowMs - row.allMs < 0.1)
+            break;
+
+        AppendFormat(report, "  %+7.2f ms %6.2f vs %6.2f  %-40s draws %5.0f vs %5.0f\n", row.slowMs - row.allMs, row.slowMs,
+            row.allMs, row.name.c_str(), row.slowDraws, row.allDraws);
+    }
+
+    AppendFormat(report, "  slowest frames:\n");
+    for (const auto& frame : g_gpuSlowestFrames)
+    {
+        AppendFormat(report, "    %.1f ms (frame %u, %.1f s): %llu draws, %llu resolve copies, %llu texture updates, %llu buffer "
+            "unlocks, %llu pipelines created (%.1f ms); %s\n", frame.ms, frame.frameNumber, frame.seconds, (unsigned long long)frame.draws,
+            (unsigned long long)frame.counters.resolveCopies, (unsigned long long)frame.counters.textureUpdates,
+            (unsigned long long)frame.counters.bufferUnlocks, (unsigned long long)frame.counters.pipelines,
+            frame.counters.pipelineMs, frame.passes.c_str());
+    }
+
+    if (!g_drawProfilerEnabled || g_drawProfilerSlowTotals.empty())
+        return;
+
+    struct DrawRow
+    {
+        const DrawProfilerKey* key;
+        double slowMs, allMs, slowDraws, allDraws;
+    };
+
+    std::vector<DrawRow> drawRows;
+    drawRows.reserve(g_drawProfilerSlowTotals.size());
+    for (const auto& [key, slowTotal] : g_drawProfilerSlowTotals)
+    {
+        auto all = g_drawProfilerTotals.find(key);
+        const bool found = all != g_drawProfilerTotals.end();
+        drawRows.push_back(DrawRow{ &key, slowTotal.gpuMs / slowFrames, found ? all->second.gpuMs / frames : 0.0,
+            double(slowTotal.draws) / slowFrames, found ? double(all->second.draws) / frames : 0.0 });
+    }
+
+    std::sort(drawRows.begin(), drawRows.end(),
+        [](const DrawRow& x, const DrawRow& y) { return x.slowMs - x.allMs > y.slowMs - y.allMs; });
+
+    AppendFormat(report, "[gpu slow draws] draw groups by the time they add in slow frames (ms and draws per slow frame vs per frame "
+        "over all frames):\n");
+    for (size_t i = 0; i < drawRows.size() && i < 24; i++)
+    {
+        const DrawRow& row = drawRows[i];
+        if (i >= 4 && row.slowMs - row.allMs < 0.05)
+            break;
+
+        const DrawProfilerKey& key = *row.key;
+        PassProfilerPass pass{};
+        pass.width = key.width;
+        pass.height = key.height;
+        pass.colorFormat = key.colorFormat;
+        pass.depthFormat = key.depthFormat;
+        pass.samples = key.samples;
+        const std::string pixelShader = (key.state & DRAW_PROFILER_NO_PIXEL_SHADER) != 0 ?
+            std::string("none") : DrawProfilerShaderName(key.pixelShader);
+
+        AppendFormat(report, "  %+7.3f ms %6.3f vs %6.3f  %5.1f vs %5.1f draws  %s  ps %s vs %s %s\n", row.slowMs - row.allMs,
+            row.slowMs, row.allMs, row.slowDraws, row.allDraws, PassProfilerDescribe(pass, key.ordinal).c_str(),
+            pixelShader.c_str(), DrawProfilerShaderName(key.vertexShader).c_str(),
+            DrawProfilerStateText(key.state).c_str());
+    }
+}
+
+static void LeanReport(std::string& report, double frames);
+static void LeanForgetBuffer(const GuestBuffer* buffer);
+
+// The passes at the frame's end that the port draws itself or leaves out, as the frame being recorded has them (the render
+// thread's): the config's keys, and in a measurement what the phase of SwitchDeko3DGpuPhases says instead (below).
+struct PostSwitches
+{
+    EPostAntiAliasing antiAliasing = EPostAntiAliasing::Off; // SwitchPostAntiAliasing: DrawSceneCopy, or SmoothScene for CMAA2.
+    EUpscaler upscaler = EUpscaler::Bilinear; // SwitchUpscaler: DrawSceneCopy, where the scene is smaller than the screen.
+    bool makoGather = false;
+    bool registers = false;
+    bool motionBlur = false;
+    bool lean = false;
+    bool lightShafts = false;
+    bool dofMix = false;
+    bool shortFocus = false;
+    bool mixFocus = false;
+    bool motionBlurUnseen = false;
+    bool downsample24 = false;
+    bool downsample48 = false;
+    bool downsample96 = false;
+    bool mergeGlow = false;
+    bool deadCopies = false;
+    bool lastCopy = false;
+    bool memoryTrail = true; // Not the GPU's: whether the memory predictor's helper asks for memory (only a phase).
+    bool motionBlurInBox = false; // Only a phase: LimitMotionBlurToBox.
+    bool toneMapHeld = false;
+    bool toneMapTiles64 = false; // With toneMapHeld.
+    bool toneMapTiles128 = false;
+    bool downsampleTwice = false; // A test: the frame's first downsampling is drawn a second time.
+    bool fsr3 = false;
+    bool leanShadows = false; // (Not passes at the end: lean_streams.inl.)
+    bool leanPrepass = false;
+    bool leanScene = false;
+    bool fxaaOrdered = false; // The same picture in other ways (deko3d_smooth.h, deko3d_cmaa2.h).
+    bool smaaCopyWithEdges = false;
+    bool smaaShortEdges = false;
+    bool smaaBothEnds = false;
+    bool cmaa2FewRegisters = false;
+    bool cmaa2Gathered = false;
+    bool sceneOnly = false; // LSFG's (scene_only.inl).
+    bool steps = false; // PassProfilerStep.
+};
+static PostSwitches g_post;
+
+// post_held_draws.inl. SwitchPostLastCopy: the game's picture is made in the swap chain's image, and its copy there left out;
+// SwitchPostToneMapTiles: the tone map waits for the glow. What other commands have to ask first.
+static bool LastCopyHasSwapImage(const GuestSurface* surface);
+static void LastCopyBeforeDraw(GuestSurface* renderTarget, GuestSurface* depthStencil);
+static void LastCopyAtDraw(GuestSurface* renderTarget, GuestSurface* depthStencil);
+static void LastCopyBeginFrame();
+static void LastCopyForgetSwapImages();
+static void ToneMapBeforeDraw(GuestSurface* renderTarget, GuestSurface* depthStencil);
+static void HeldDrawsBeforeClear(uint32_t flags);
+static void HeldDrawsBeforeResolve(const GuestSurface* surface);
+static void HeldDrawsBeforeUpdate(const GuestTexture* texture);
+static void HeldDrawsBeforeDestruct(const GuestResource* resource);
+static void HeldDrawsBeforeOverlay();
+static void HeldDrawsReport(std::string& report, double frames);
+
+// The phases' names for the two options that are no switches. ("fsr" below is FSR 3.1.)
+static constexpr std::pair<std::string_view, EPostAntiAliasing> ANTI_ALIASING_NAMES[] = { { "noaa", EPostAntiAliasing::Off },
+    { "fxaa", EPostAntiAliasing::FXAA }, { "smaa", EPostAntiAliasing::SMAA }, { "cmaa2", EPostAntiAliasing::CMAA2 } };
+static constexpr std::pair<std::string_view, EUpscaler> UPSCALER_NAMES[] = { { "nearest", EUpscaler::Nearest },
+    { "bilinear", EUpscaler::Bilinear }, { "nomako", EUpscaler::Bilinear }, { "fsr1", EUpscaler::FSR1 }, { "mako", EUpscaler::MAKO } };
+
+template<typename T, size_t N>
+static bool TakePhaseChoice(const std::pair<std::string_view, T>(&names)[N], std::string_view name, T* choice)
+{
+    for (const auto& [known, value] : names)
+    {
+        if (known == name)
+        {
+            if (choice != nullptr)
+                *choice = value;
+            return true;
+        }
+    }
+    return false;
+}
+
+static constexpr std::pair<std::string_view, bool PostSwitches::*> POST_SWITCH_NAMES[] = {
+    { "gather", &PostSwitches::makoGather }, { "regs", &PostSwitches::registers },
+    { "blur", &PostSwitches::motionBlur }, { "lean", &PostSwitches::lean }, { "shafts", &PostSwitches::lightShafts },
+    { "dofmix", &PostSwitches::dofMix }, { "fsr", &PostSwitches::fsr3 },
+    { "down24", &PostSwitches::downsample24 }, { "down48", &PostSwitches::downsample48 }, { "down96", &PostSwitches::downsample96 },
+    { "glow", &PostSwitches::mergeGlow }, { "postdead", &PostSwitches::deadCopies },
+    { "lastcopy", &PostSwitches::lastCopy }, { "downtwice", &PostSwitches::downsampleTwice },
+    { "movebox", &PostSwitches::motionBlurInBox }, { "trail", &PostSwitches::memoryTrail },
+    { "tonehold", &PostSwitches::toneMapHeld }, { "tone64", &PostSwitches::toneMapTiles64 }, { "tone128", &PostSwitches::toneMapTiles128 },
+    { "leanshadow", &PostSwitches::leanShadows }, { "leanprepass", &PostSwitches::leanPrepass }, { "leanscene", &PostSwitches::leanScene },
+    { "short", &PostSwitches::shortFocus }, { "focus", &PostSwitches::mixFocus }, { "unseen", &PostSwitches::motionBlurUnseen },
+    { "fxaaorder", &PostSwitches::fxaaOrdered }, { "smaaone", &PostSwitches::smaaCopyWithEdges }, { "smaaedges", &PostSwitches::smaaShortEdges },
+    { "smaaboth", &PostSwitches::smaaBothEnds }, { "cmaafew", &PostSwitches::cmaa2FewRegisters },
+    { "cmaagather", &PostSwitches::cmaa2Gathered }, { "steps", &PostSwitches::steps }, { "lsfgui", &PostSwitches::sceneOnly },
+};
+
+// SwitchSceneScale as it is in effect (deko3d_scene_scale.h): read by both threads, changed by the game's, which makes its
+// targets anew then.
+static std::atomic<float> g_sceneScale{ 1.0f };
+// The one that a measurement's phase asks for, taken by the game's thread at its next Present. Below 0: none.
+static std::atomic<float> g_sceneScaleAsked{ -1.0f };
+// The phase's switches that are this file's.
+static std::vector<std::string> g_gpuPhasePostSwitches;
+static uint32_t g_gpuPhaseSettle = 0;
+
+static void ReadPostSwitches()
+{
+    g_post.antiAliasing = Config::SwitchPostAntiAliasing;
+    g_post.upscaler = Config::SwitchUpscaler;
+    g_post.makoGather = Config::SwitchMakoGather;
+    g_post.registers = Config::SwitchPostRegisters;
+    g_post.motionBlur = Config::SwitchPostMotionBlur;
+    g_post.lean = Config::SwitchPostShaders;
+    g_post.lightShafts = Config::SwitchPostLightShafts;
+    g_post.dofMix = Config::SwitchPostDepthOfField;
+    g_post.shortFocus = Config::SwitchPostShortFocus;
+    g_post.mixFocus = Config::SwitchPostMixFocus;
+    g_post.motionBlurUnseen = Config::SwitchPostMotionBlurUnseen;
+    g_post.downsample24 = Config::SwitchPostDownsample > 0 && Config::SwitchPostDownsample < 48;
+    g_post.downsample48 = Config::SwitchPostDownsample >= 48 && Config::SwitchPostDownsample < 96;
+    g_post.downsample96 = Config::SwitchPostDownsample >= 96;
+    g_post.mergeGlow = Config::SwitchPostMergeGlow;
+    g_post.deadCopies = Config::SwitchPostDeadCopies;
+    g_post.lastCopy = Config::SwitchPostLastCopy;
+    g_post.toneMapHeld = false; // (With no tiles only a phase.)
+    g_post.toneMapTiles64 = Config::SwitchPostToneMapTiles > 0 && Config::SwitchPostToneMapTiles < 128;
+    g_post.toneMapTiles128 = Config::SwitchPostToneMapTiles >= 128;
+    g_post.downsampleTwice = false; // (Only a phase.)
+    g_post.motionBlurInBox = false; // (The same.)
+    g_post.memoryTrail = true;      // (The same.)
+    g_post.fsr3 = Config::SwitchFsr3;
+    g_post.leanShadows = Config::SwitchLeanShadowStreams;
+    g_post.leanPrepass = Config::SwitchLeanPrepassStreams;
+    g_post.leanScene = Config::SwitchLeanSceneStreams;
+    g_post.fxaaOrdered = Config::SwitchFxaaOrdered;
+    g_post.smaaCopyWithEdges = Config::SwitchSmaaCopyWithEdges;
+    g_post.smaaShortEdges = Config::SwitchSmaaShortEdges;
+    g_post.smaaBothEnds = Config::SwitchSmaaEnds >= 2;
+    g_post.cmaa2FewRegisters = Config::SwitchCmaa2FewRegisters;
+    g_post.cmaa2Gathered = Config::SwitchCmaa2GatheredEdges;
+    g_post.steps = Config::SwitchGpuPassSteps;
+    g_post.sceneOnly = Config::SwitchLsfgSceneOnly;
+
+    for (const std::string& name : g_gpuPhasePostSwitches)
+    {
+        if (TakePhaseChoice(ANTI_ALIASING_NAMES, name, &g_post.antiAliasing) || TakePhaseChoice(UPSCALER_NAMES, name, &g_post.upscaler))
+            continue;
+
+        const bool off = name.starts_with("no");
+        for (const auto& [known, member] : POST_SWITCH_NAMES)
+        {
+            if (std::string_view(name).substr(off ? 2 : 0) == known)
+                g_post.*member = !off;
+        }
+    }
+    g_post.toneMapHeld |= g_post.toneMapTiles64 || g_post.toneMapTiles128;
+#if defined(__SWITCH__)
+    os::switch_memory_trail::SetAsking(g_post.memoryTrail);
+#endif
+}
+
+// A phase's switches without the ones for this file, which are taken: "scene0.75" draws the scene at that part of the screen
+// (every other phase at the config's), a name of POST_SWITCH_NAMES turns that pass on, with "no" before it off, and one of
+// ANTI_ALIASING_NAMES or UPSCALER_NAMES chooses that.
+static std::string TakePostPhaseSwitches(const std::string& phase)
+{
+    std::string rest;
+    float scale = Config::SwitchSceneScale;
+    g_gpuPhasePostSwitches.clear();
+
+    std::istringstream switches(phase);
+    for (std::string name; std::getline(switches, name, '+');)
+    {
+        float value = 0.0f;
+        const std::string_view plain = std::string_view(name).substr(name.starts_with("no") ? 2 : 0);
+        if (sscanf(name.c_str(), "scene%f", &value) == 1)
+            scale = value;
+        else if (TakePhaseChoice<EPostAntiAliasing>(ANTI_ALIASING_NAMES, name, nullptr) || TakePhaseChoice<EUpscaler>(UPSCALER_NAMES, name, nullptr) ||
+            std::any_of(std::begin(POST_SWITCH_NAMES), std::end(POST_SWITCH_NAMES), [&](const auto& known) { return known.first == plain; }))
+            g_gpuPhasePostSwitches.push_back(name);
+        else
+            rest += (rest.empty() ? "" : "+") + name;
+    }
+
+    scale = deko3d_port::scene_scale::Effective(scale);
+    if (scale != g_sceneScale.load(std::memory_order_relaxed))
+    {
+        g_sceneScaleAsked.store(scale, std::memory_order_relaxed);
+        g_gpuPhaseSettle += 60; // The game makes its targets anew, and its exposure and blurs start from nothing.
+    }
+    return rest.empty() ? "base" : rest;
+}
+
+// SwitchDeko3DGpuPhases: the phase the frames being recorded have, and the frames still to come back that were recorded
+// with the one before, which no report counts.
+static std::vector<std::string> g_gpuPhases;
+static size_t g_gpuPhase = 0;
+static bool g_gpuPhaseChange = false;
+// The longest frame of the phase and the frames of 150 ms and more: a picture taken from outside stalls the game for one, so the report
+// says which phase each picture shows.
+static std::chrono::steady_clock::time_point g_gpuPhaseLastFrame;
+static double g_gpuPhaseLongestMs = 0.0;
+static uint32_t g_gpuPhaseStalls = 0;
+
+// The CPU time of the game's thread (the one that presents) and of the render thread in a phase: from its first counted frame to its report.
+static std::atomic<uint32_t> g_phaseThreads[2]; // kernel handles
+static std::atomic<uint32_t> g_phasePresents{ 0 };
+static double g_phaseCpuBegan[2]{};
+static uint32_t g_phasePresentsBegan = 0;
+static std::chrono::steady_clock::time_point g_phaseCpuBeganAt;
+
+static double PhaseThreadCpuMs(size_t which)
+{
+#if defined(__SWITCH__)
+    return os::switch_cpu_profiler::ThreadCpuMs(g_phaseThreads[which].load(std::memory_order_relaxed));
+#else
+    return 0.0;
+#endif
+}
+
+static void PhaseCpuBegins()
+{
+    for (size_t i = 0; i < std::size(g_phaseCpuBegan); i++)
+        g_phaseCpuBegan[i] = PhaseThreadCpuMs(i);
+    g_phasePresentsBegan = g_phasePresents.load(std::memory_order_relaxed);
+    g_phaseCpuBeganAt = std::chrono::steady_clock::now();
+}
+
+static void PhaseCpuReport(std::string& report)
+{
+    const uint32_t frames = g_phasePresents.load(std::memory_order_relaxed) - g_phasePresentsBegan;
+    if (frames == 0 || g_phaseCpuBegan[0] == 0.0)
+        return;
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - g_phaseCpuBeganAt).count();
+    AppendFormat(report, "[cpu phase] %zu %s: the game's thread %.2f ms, the render thread %.2f ms of CPU a frame; a frame every %.2f ms (%u frames)\n",
+        g_gpuPhase, g_gpuPhases[g_gpuPhase].c_str(), (PhaseThreadCpuMs(0) - g_phaseCpuBegan[0]) / frames,
+        (PhaseThreadCpuMs(1) - g_phaseCpuBegan[1]) / frames, ms / frames, frames);
+}
+
+// Before a command list begins, on the thread that records it.
+static void GpuPhaseBeforeList()
+{
+    if (!g_gpuPhaseChange)
+        return;
+
+    g_gpuPhaseChange = false;
+    if (!deko3d_port::SetGpuPhase(SceneSetPhase(TakePostPhaseSwitches(g_gpuPhases[g_gpuPhase]))))
+        fprintf(stderr, "[gpu phase] \"%s\" names a switch that does not exist\n", g_gpuPhases[g_gpuPhase].c_str());
+}
+
+// SwitchGpuPixelCounters: how far a counter went from one mark to a later one (WritePixelCounters). An entry is 16 bytes, its value first.
+static uint64_t PixelCounterSince(const RenderQueryPool* pool, uint32_t from, uint32_t to, uint32_t which)
+{
+    const volatile uint64_t* words = pool != nullptr ? plume::Deko3DQueryPoolWords(pool) : nullptr;
+    if (words == nullptr)
+        return 0;
+
+    const uint64_t a = words[(size_t(from) * PIXEL_COUNTERS + which) * 2];
+    const uint64_t b = words[(size_t(to) * PIXEL_COUNTERS + which) * 2];
+    return b >= a ? b - a : 0;
+}
+
+// SwitchDynamicSceneScale (deko3d_dynamic_scale.h): once a frame, where its GPU time is read back (one thread at a time).
+// The game's thread takes the new scale at its next Present and makes its targets anew. Not while a measurement's phases
+// set the scale.
+static void DynamicSceneFrame(double gpuFrameMs)
+{
+    namespace scene_scale = deko3d_port::scene_scale;
+    static deko3d_port::dynamic_scale::Governor governor;
+    static float governorLow = 0.0f, governorHigh = 0.0f;
+    static uint32_t governorScreen = 0;
+
+    const float key = Config::SwitchDynamicSceneScale;
+    const float low = scene_scale::Effective(key);
+    const float high = scene_scale::Effective(Config::SwitchSceneScale);
+    if (!g_gpuPhases.empty() || low >= high)
+    {
+        // Turned off while playing: back to the fixed scale.
+        if (governor.count != 0 && g_gpuPhases.empty())
+            g_sceneScaleAsked.store(high, std::memory_order_relaxed);
+        governor = {};
+        return;
+    }
+
+    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (governor.count == 0 || low != governorLow || high != governorHigh || Video::s_viewportHeight != governorScreen)
+    {
+        governor.Start(low, high, now);
+        governorLow = low;
+        governorHigh = high;
+        governorScreen = Video::s_viewportHeight;
+        g_sceneScaleAsked.store(governor.Scale(), std::memory_order_relaxed);
+        return;
+    }
+
+    // Frame generation's part of the GPU's frame is not in the game's own lists (the base's port 1215, fh1-nx).
+    const auto& generation = renut::dynamic_budget::g_frame_generation;
+    const double budget = renut::dynamic_budget::BudgetLess(std::clamp(double(Config::SwitchDynamicSceneMs), 5.0, 100.0),
+        generation.pace_fps.load(std::memory_order_relaxed), renut::dynamic_budget::RunningMs(generation, renut::dynamic_budget::SteadyNs()));
+    const double share = std::clamp(int32_t(Config::SwitchDynamicPixelShare), 5, 100) / 100.0;
+    const double average = governor.average;
+    if (governor.Frame(gpuFrameMs, budget, share, now))
+    {
+        fprintf(stderr, "[dynamic scale] GPU %.1f ms a frame, %.1f allowed: the scene at %.3f\n", average, budget, governor.Scale());
+        g_sceneScaleAsked.store(governor.Scale(), std::memory_order_relaxed);
+    }
+}
+
+static uint64_t FrameDumpNumber(); // The frame that is recorded now, as SwitchFrameDumpEvery names its pictures.
+
 // Called once the frame's fence has been waited on, so its timestamps are final.
 static void PassProfilerCollect(double gpuFrameMs)
 {
+    if (!g_gpuPhases.empty())
+    {
+        const auto now = std::chrono::steady_clock::now();
+        if (g_gpuPhaseLastFrame.time_since_epoch().count() != 0)
+        {
+            const double ms = std::chrono::duration<double, std::milli>(now - g_gpuPhaseLastFrame).count();
+            g_gpuPhaseLongestMs = std::max(g_gpuPhaseLongestMs, ms);
+            g_gpuPhaseStalls += ms >= 150.0;
+        }
+        g_gpuPhaseLastFrame = now;
+    }
+
+    if (g_gpuPhaseSettle != 0)
+    {
+        g_gpuPhaseSettle--;
+        return;
+    }
+
     auto& frame = g_passProfilerFrames[g_frame];
     if (!g_passProfilerEnabled || !frame.recorded)
         return;
@@ -1330,45 +1970,43 @@ static void PassProfilerCollect(double gpuFrameMs)
 
     // Group by target description and by the order among passes with the same description.
     std::vector<uint32_t> ordinals(frame.passes.size());
+    std::vector<double> passMs(frame.passes.size());
+    uint64_t frameDraws = 0;
     for (size_t i = 0; i < frame.passes.size(); i++)
     {
         const auto& pass = frame.passes[i];
-        const double ms = double(timestamps[i + 1] - timestamps[i]) / 1000000.0 * 1.627; // see the GPU timer note
+        const double ms = double(timestamps[i + 1] - timestamps[i]) / 1000000.0; // see the GPU timer note
 
         uint32_t ordinal = 0;
         for (size_t j = 0; j < i; j++)
         {
             const auto& other = frame.passes[j];
             if (other.width == pass.width && other.height == pass.height && other.colorFormat == pass.colorFormat &&
-                other.depthFormat == pass.depthFormat && other.samples == pass.samples && other.kind == pass.kind)
+                other.depthFormat == pass.depthFormat && other.samples == pass.samples && other.kind == pass.kind &&
+                other.step == pass.step)
             {
                 ordinal++;
             }
         }
         ordinals[i] = ordinal;
+        passMs[i] = ms;
+        frameDraws += pass.draws;
 
-        PassProfilerTotal* total = nullptr;
-        for (auto& candidate : g_passProfilerTotals)
-        {
-            const auto& p = candidate.pass;
-            if (candidate.ordinal == ordinal && p.width == pass.width && p.height == pass.height &&
-                p.colorFormat == pass.colorFormat && p.depthFormat == pass.depthFormat && p.samples == pass.samples &&
-                p.kind == pass.kind)
-            {
-                total = &candidate;
-                break;
-            }
-        }
-
-        if (total == nullptr)
-        {
-            g_passProfilerTotals.push_back(PassProfilerTotal{ pass, ordinal, 0.0, 0 });
-            total = &g_passProfilerTotals.back();
-        }
-
+        PassProfilerTotal* total = FindPassTotal(g_passProfilerTotals, pass, ordinal, true);
         total->gpuMs += ms;
         total->draws += pass.draws;
+        total->shaded += PixelCounterSince(frame.pixelQueries.get(), uint32_t(i), uint32_t(i + 1), 0);
+        total->passed += PixelCounterSince(frame.pixelQueries.get(), uint32_t(i), uint32_t(i + 1), 1);
+        total->vertices += PixelCounterSince(frame.pixelQueries.get(), uint32_t(i), uint32_t(i + 1), 2);
     }
+
+    // SwitchGpuSlowFrameMs.
+    g_passProfilerFrameNumber++;
+    g_gpuAllCounters.Add(frame.counters);
+    g_gpuAllDraws += frameDraws;
+    const bool slowFrame = g_gpuSlowFrameMs > 0.0 && gpuFrameMs >= g_gpuSlowFrameMs;
+    if (slowFrame)
+        PassProfilerTakeSlowFrame(frame, ordinals, passMs, frameDraws, gpuFrameMs);
 
     if (g_drawProfilerEnabled && !frame.draws.empty())
     {
@@ -1390,7 +2028,7 @@ static void PassProfilerCollect(double gpuFrameMs)
             const auto& draw = frame.draws[i];
             const uint64_t previous = (i > 0 && frame.draws[i - 1].pass == draw.pass) ? drawTimestamp(i - 1) : timestamps[draw.pass];
             const int64_t ticks = int64_t(drawTimestamp(i) - previous);
-            const double ms = double(std::max<int64_t>(ticks, 0)) / 1000000.0 * 1.627;
+            const double ms = double(std::max<int64_t>(ticks, 0)) / 1000000.0;
 
             const auto& pass = frame.passes[draw.pass];
             DrawProfilerKey key{};
@@ -1402,20 +2040,40 @@ static void PassProfilerCollect(double gpuFrameMs)
             key.ordinal = ordinals[draw.pass];
             key.vertexShader = draw.vertexShader;
             key.pixelShader = draw.pixelShader;
-            key.vertexSpirv = draw.vertexSpirv;
-            key.pixelSpirv = draw.pixelSpirv;
             key.state = draw.state;
 
             auto& total = g_drawProfilerTotals[key];
             total.gpuMs += ms;
             total.draws++;
             total.count += draw.count;
+            if (i > 0 && frame.draws[i - 1].pass == draw.pass)
+            {
+                total.shaded += PixelCounterSince(frame.drawPixelQueries.get(), i - 1, i, 0);
+                total.passed += PixelCounterSince(frame.drawPixelQueries.get(), i - 1, i, 1);
+                total.vertices += PixelCounterSince(frame.drawPixelQueries.get(), i - 1, i, 2);
+                if (g_scene.pixelCounters && PixelCounterSince(frame.drawPixelQueries.get(), i - 1, i, 1) == 0)
+                {
+                    const bool outside = PixelCounterSince(frame.drawPixelQueries.get(), i - 1, i, 3) == 0;
+                    (outside ? total.outsideDraws : total.hiddenDraws)++;
+                    (outside ? total.outsideCount : total.hiddenCount) += draw.count;
+                }
+            }
+
+            if (slowFrame)
+            {
+                auto& slowTotal = g_drawProfilerSlowTotals[key];
+                slowTotal.gpuMs += ms;
+                slowTotal.draws++;
+                slowTotal.count += draw.count;
+            }
         }
     }
 
     g_passProfilerFrameMs += gpuFrameMs;
 
-    if (++g_passProfilerFrameCount < 300)
+    if (g_passProfilerFrameCount == 0 && !g_gpuPhases.empty())
+        PhaseCpuBegins();
+    if (++g_passProfilerFrameCount < (g_gpuPhases.empty() ? 300u : 150u))
         return;
 
     std::sort(g_passProfilerTotals.begin(), g_passProfilerTotals.end(),
@@ -1424,7 +2082,36 @@ static void PassProfilerCollect(double gpuFrameMs)
     const double frames = double(g_passProfilerFrameCount);
     std::string report;
     report.reserve(8192);
+    if (!g_gpuPhases.empty())
+    {
+        const std::time_t wallTime = std::time(nullptr);
+        std::tm local{};
+        localtime_r(&wallTime, &local);
+        AppendFormat(report, "[gpu phase] %zu %s: %.2f ms; longest frame %.0f ms, %u of 150 ms and more; clock %02d:%02d:%02d, up to frame %llu%s\n", g_gpuPhase,
+            g_gpuPhases[g_gpuPhase].c_str(), g_passProfilerFrameMs / frames, g_gpuPhaseLongestMs, g_gpuPhaseStalls, local.tm_hour,
+            local.tm_min, local.tm_sec, (unsigned long long)FrameDumpNumber(), App::s_isWerehog ? ", by night" : "");
+        g_gpuPhaseLongestMs = 0.0;
+        g_gpuPhaseStalls = 0;
+        PhaseCpuReport(report);
+    }
     AppendFormat(report, "[gpu passes] average over %u frames, GPU frame %.2f ms:\n", g_passProfilerFrameCount, g_passProfilerFrameMs / frames);
+#if defined(__SWITCH__)
+    g_unseenLeftFrames = UnseenTakeLeft() / frames;
+#endif
+    if (!g_gpuPhases.empty())
+    {
+        uint64_t draws = 0;
+        for (const auto& total : g_passProfilerTotals)
+            draws += total.draws;
+
+        const size_t next = double(draws + g_sceneCounters.unseenDraws) / frames + g_unseenLeftFrames > 1000.0 ? (g_gpuPhase + 1) % g_gpuPhases.size() : 0;
+        if (next != g_gpuPhase)
+        {
+            g_gpuPhase = next;
+            g_gpuPhaseChange = true;
+            g_gpuPhaseSettle = 2 * NUM_FRAMES + 2;
+        }
+    }
     AppendFormat(report, "  per frame: %.1f vertex/index buffer unlocks streamed, %.1f copied into place, %.1f texture updates\n",
         double(g_profilerStreamedBuffers) / frames, double(g_profilerCopiedBuffers) / frames, double(g_profilerTextureUpdates) / frames);
 
@@ -1467,6 +2154,39 @@ static void PassProfilerCollect(double gpuFrameMs)
         "lookups answered from their caches\n",
         double(g_profilerStatesSkipped.load(std::memory_order_relaxed)) / frames, double(g_profilerPipelineCacheHits) / frames,
         double(g_profilerSamplerCacheHits) / frames);
+    AppendFormat(report, "  pipelines the render thread created for a draw: %u, %.1f ms in all, the longest %.1f ms (round 12)\n",
+        g_profilerRenderThreadPipelines, g_profilerRenderThreadPipelineMs, g_profilerRenderThreadPipelineLongestMs);
+    LeanReport(report, frames);
+    HeldDrawsReport(report, frames);
+#ifdef UNLEASHED_RECOMP_SWITCH
+    // Falls and falls in one place of the game: something big is made anew each frame and cuts the heap into pieces.
+    AppendFormat(report, "  memory: the heap can still grow by %.1f MB\n", double(plume::Deko3DHeapRoom()) / (1024.0 * 1024.0));
+    if (!g_gpuPhases.empty())
+    {
+        // The renderer's own counts since the last report, a frame (SetGpuPhase turns its census on).
+        const auto& stats = plume::GetDeko3DStats();
+        const std::pair<const char*, const std::atomic<uint64_t>*> counts[] = {
+            { "depth decompressed while bound", &stats.depthResolvesBound }, { "later", &stats.depthResolvesLater },
+            { "left for later", &stats.depthResolvesDeferred }, { "clears", &stats.diagClears },
+            { "clears dropped", &stats.clearsDropped }, { "target binds", &stats.diagFramebufferBinds },
+            { "depth target changes", &stats.diagDepthChanges }, { "lists", &stats.diagListEnds },
+            { "descriptor cache drops", &stats.diagDescInvalidates }, { "shader cache drops", &stats.diagCodeInvalidates },
+            { "waits for primitives", &stats.barriersPrimitives }, { "for pixels", &stats.barriersFragments },
+            { "for all", &stats.barriersFull }, { "with the texture cache dropped", &stats.barriersImageInvalidate },
+            { "pipeline binds", &stats.pipelineBinds }, { "draws", &stats.draws },
+            { "of them not prepared again", &stats.settledDraws }, { "of these wrongly (settlecheck)", &stats.settledWrong },
+        };
+        static uint64_t s_before[std::size(counts)];
+        report += "  deko3d per frame:";
+        for (size_t i = 0; i < std::size(counts); i++)
+        {
+            const uint64_t now = counts[i].second->load(std::memory_order_relaxed);
+            AppendFormat(report, "%s %.1f %s", i != 0 ? "," : "", double(now - s_before[i]) / frames, counts[i].first);
+            s_before[i] = now;
+        }
+        report += "\n";
+    }
+#endif
 
     // Taken (and reset) under the lock: with SwitchPresentOnRenderThread both threads add to them.
     double frameTimes[FRAME_TIME_COUNT];
@@ -1492,6 +2212,12 @@ static void PassProfilerCollect(double gpuFrameMs)
             frameTimes[FRAME_TIME_GPU] / timedFrames, frameTimes[FRAME_TIME_ACQUIRE] / timedFrames,
             frameTimes[FRAME_TIME_LIMITER] / timedFrames,
             g_presentOnRenderThread ? " (presenting, the GPU wait and the next image on the render thread)" : "");
+        if (g_presentWithoutRecordWait)
+        {
+            AppendFormat(report, "  present without the record wait: the wait above is for the previous frame, at the start of Present; "
+                "locks waited %.3f ms per frame for it\n",
+                double(g_presentTailLockWaitNanoseconds.exchange(0, std::memory_order_relaxed)) / 1e6 / timedFrames);
+        }
     }
 
     AppendFormat(report, "  per frame: %.1f colour and %.1f depth restores skipped (copy draws not skipped: %.1f not a draw of vertices "
@@ -1508,6 +2234,16 @@ static void PassProfilerCollect(double gpuFrameMs)
         double(g_profilerDeadCopiesUnknown) / frames, double(g_profilerDeadCopyWaitUs) / 1000.0 / frames,
         double(g_profilerClearsCarried) / frames, double(g_profilerClearsReplaced) / frames,
         double(g_profilerDepthClearsSkipped) / frames, double(g_profilerDepthClearsDeferred) / frames);
+
+    AppendFormat(report, "  per frame (round 15): %.1f resolve copies dropped at submit, %.1f drawn; %.1f draws with a read-only "
+        "depth buffer (%.1f with its resolves only bound); %.1f depth restores aliased, %.1f draws on the alias, %.1f alias "
+        "copies\n",
+        double(g_profilerSubmitCopiesDropped) / frames, double(g_profilerSubmitCopiesKept) / frames,
+        double(g_profilerReadOnlyDepthDraws) / frames, double(g_profilerSampledSlotDraws) / frames,
+        double(g_profilerDepthAliasRestores) / frames, double(g_profilerDepthAliasDraws) / frames,
+        double(g_profilerDepthAliasCopies) / frames);
+
+    SceneReport(report, frames);
 
     {
         extern std::atomic<uint32_t> g_switchAudioUnderruns;
@@ -1529,23 +2265,35 @@ static void PassProfilerCollect(double gpuFrameMs)
         shown += ms;
         if (p.kind != PASS_PROFILER_PASS)
         {
-            static constexpr const char* TRIGGERS[] = { "", "before-draw", "at-clear", "at-present", "other" };
+            static constexpr const char* TRIGGERS[] = { "", "before-draw", "at-clear", "at-present", "other", "(pre-pass)" };
             AppendFormat(report, "  %6.2f ms  %4ux%-4u %-7s x%u copies %-11s #%u  draws %5.1f\n", ms, p.width, p.height,
                 PassProfilerFormatName(p.colorFormat != RenderFormat::UNKNOWN ? p.colorFormat : p.depthFormat), p.samples,
                 TRIGGERS[p.kind < PASS_PROFILER_KINDS ? p.kind : 0], total.ordinal, double(total.draws) / frames);
         }
         else if (p.width == 0)
             AppendFormat(report, "  %6.2f ms  frame start (no target)  draws %5.0f\n", ms, double(total.draws) / frames);
+        else if (p.step != nullptr)
+            AppendFormat(report, "  %6.3f ms  %4ux%-4u %s #%u\n", ms, p.width, p.height, p.step, total.ordinal);
         else
             AppendFormat(report, "  %6.2f ms  %4ux%-4u %-7s x%u depth %-5s #%u  draws %5.0f\n", ms, p.width, p.height,
                 PassProfilerFormatName(p.colorFormat), p.samples, PassProfilerFormatName(p.depthFormat), total.ordinal,
                 double(total.draws) / frames);
+        if (total.shaded != 0 || total.passed != 0 || total.vertices != 0)
+        {
+            const double pixels = std::max(1.0, double(p.width) * p.height);
+            AppendFormat(report, "             %.3f M pixels shaded (%.2f a pixel), %.3f M samples passed (%.2f), %.1f K "
+                "vertices shaded\n", double(total.shaded) / 1e6 / frames, double(total.shaded) / frames / pixels,
+                double(total.passed) / 1e6 / frames, double(total.passed) / frames / pixels, double(total.vertices) / 1e3 / frames);
+        }
     }
 
     AppendFormat(report, "  (%.2f ms in the passes listed)\n", shown);
 
     if (g_drawProfilerEnabled && !g_drawProfilerTotals.empty())
         DrawProfilerPrint(frames, report);
+
+    if (g_gpuSlowFrameMs > 0.0)
+        GpuSlowFramesPrint(frames, report);
 
     WriteReportAsync(std::move(report));
     g_profilerStreamedBuffers = 0;
@@ -1578,11 +2326,21 @@ static void PassProfilerCollect(double gpuFrameMs)
     g_profilerDepthClearsDeferred = 0;
     g_profilerDepthClearsSkipped = 0;
     g_profilerDeadCopiesSkipped = 0;
+    g_profilerSubmitCopiesDropped = 0;
+    g_profilerSubmitCopiesKept = 0;
+    g_profilerReadOnlyDepthDraws = 0;
+    g_profilerDepthAliasRestores = 0;
+    g_profilerSampledSlotDraws = 0;
+    g_profilerDepthAliasDraws = 0;
+    g_profilerDepthAliasCopies = 0;
     g_profilerDeadCopiesRead = 0;
     g_profilerDeadCopiesUnknown = 0;
     g_profilerDeadCopyWaitUs = 0;
     g_profilerNoOpDraws = 0;
     g_profilerPipelineCacheHits = 0;
+    g_profilerRenderThreadPipelines = 0;
+    g_profilerRenderThreadPipelineMs = 0.0;
+    g_profilerRenderThreadPipelineLongestMs = 0.0;
     g_profilerSamplerCacheHits = 0;
     g_profilerStatesSkipped.store(0, std::memory_order_relaxed);
     memset(g_profilerRestoresSkipped, 0, sizeof(g_profilerRestoresSkipped));
@@ -1592,6 +2350,17 @@ static void PassProfilerCollect(double gpuFrameMs)
     g_drawProfilerTotals.clear();
     g_passProfilerFrameCount = 0;
     g_passProfilerFrameMs = 0.0;
+
+    g_gpuAllCounters = {};
+    g_gpuSlowCounters = {};
+    g_gpuAllDraws = 0;
+    g_gpuSlowDraws = 0;
+    g_gpuSlowFrames = 0;
+    g_gpuSlowFrameMsSum = 0.0;
+    g_gpuSlowFrameLongestMs = 0.0;
+    g_gpuSlowPassTotals.clear();
+    g_gpuSlowestFrames.clear();
+    g_drawProfilerSlowTotals.clear();
 }
 #endif
 static bool g_commandListStates[NUM_FRAMES];
@@ -1617,6 +2386,15 @@ static std::unique_ptr<GuestSurface> g_backBufferHolder;
 static GuestSurface* g_backBuffer;
 
 static std::unique_ptr<RenderTexture> g_intermediaryBackBufferTexture;
+#if defined(__SWITCH__)
+// SwitchCmaa2 = 2: CMAA2 on the whole picture, interface included (for comparing pictures; on the back buffer's own texture,
+// which BeginCommandList chooses then). The scene alone is SwitchPostAntiAliasing's.
+static bool g_cmaa2OnWholePicture;
+// The first draw into the back buffer, which copies the scene there, is still to come in this frame, and what it draws may be
+// something else (TakesSceneCopy); and whether it is, even where the scene has the screen's size.
+static bool g_sceneCopyDue;
+static bool g_sceneCopyIsFiltered;
+#endif
 static uint32_t g_intermediaryBackBufferTextureWidth;
 static uint32_t g_intermediaryBackBufferTextureHeight;
 static uint32_t g_intermediaryBackBufferTextureDescriptorIndex;
@@ -1771,7 +2549,6 @@ struct UploadBuffer
 
     std::unique_ptr<RenderBuffer> buffer;
     uint8_t* memory = nullptr;
-    uint64_t deviceAddress = 0;
 #ifdef UNLEASHED_RECOMP_CONSTANTS_UBO
     std::unique_ptr<RenderDescriptorSet> constantsSet;
 #endif
@@ -1805,25 +2582,21 @@ struct UploadAllocator
         {
             buffer.buffer = g_device->createBuffer(RenderBufferDesc::UploadBuffer(UploadBuffer::SIZE, RenderBufferFlag::CONSTANT | RenderBufferFlag::VERTEX | RenderBufferFlag::INDEX));
             buffer.memory = reinterpret_cast<uint8_t*>(buffer.buffer->map());
-            buffer.deviceAddress = buffer.buffer->getDeviceAddress();
 
 #ifdef UNLEASHED_RECOMP_CONSTANTS_UBO
-            if (g_constantsUbo)
-            {
-                // Bindings 0/1/2 = vertex, pixel and shared constants. The dynamic offsets
-                // select the block; the ranges match the sizes declared in shader_common.h.
-                buffer.constantsSet = g_constantsUboSetBuilder.create(g_device.get());
-                buffer.constantsSet->setBuffer(0, buffer.buffer.get(), sizeof(g_vertexShaderConstants));
-                buffer.constantsSet->setBuffer(1, buffer.buffer.get(), sizeof(g_pixelShaderConstants));
-                buffer.constantsSet->setBuffer(2, buffer.buffer.get(), sizeof(SharedConstants));
-            }
+            // Bindings 0/1/2 = vertex, pixel and shared constants. The dynamic offsets
+            // select the block; the ranges match the sizes declared in shader_common.h.
+            buffer.constantsSet = g_constantsUboSetBuilder.create(g_device.get());
+            buffer.constantsSet->setBuffer(0, buffer.buffer.get(), sizeof(g_vertexShaderConstants));
+            buffer.constantsSet->setBuffer(1, buffer.buffer.get(), sizeof(g_pixelShaderConstants));
+            buffer.constantsSet->setBuffer(2, buffer.buffer.get(), sizeof(SharedConstants));
 #endif
         }
         
         auto ref = buffer.buffer->at(offset);
         offset += size;
 
-        UploadAllocation result{ ref.ref, ref.offset, buffer.memory + ref.offset, buffer.deviceAddress + ref.offset };
+        UploadAllocation result{ ref.ref, ref.offset, buffer.memory + ref.offset };
 #ifdef UNLEASHED_RECOMP_CONSTANTS_UBO
         result.constantsSet = buffer.constantsSet.get();
 #endif
@@ -1872,53 +2645,6 @@ struct UploadAllocator
 static UploadAllocator g_uploadAllocators[NUM_FRAMES];
 
 #ifdef UNLEASHED_RECOMP_CONSTANTS_UBO
-// With the constant-buffer path, the translated shaders never read the push-constant pointers. The
-// pointers are only pushed before draws whose shaders still read them (the hand-written shaders, or
-// shaders from a cache without the path), which saves up to three vkCmdPushConstants per draw and
-// the root-table update NVK does for each of them. 0 = nothing known to be pushed.
-static uint64_t g_pendingRootAddresses[3];
-static uint64_t g_pushedRootAddresses[3];
-
-static void InvalidatePushedRootAddresses()
-{
-    memset(g_pushedRootAddresses, 0, sizeof(g_pushedRootAddresses));
-}
-
-static bool ShaderReadsConstantsThroughUbo(const GuestShader* shader)
-{
-    return shader == nullptr || shader->constantsThroughUbo.load(std::memory_order_acquire);
-}
-
-static void PushRootAddressesIfNeeded()
-{
-    bool needed = !ShaderReadsConstantsThroughUbo(g_pipelineState.vertexShader) || !ShaderReadsConstantsThroughUbo(g_pipelineState.pixelShader);
-
-#ifdef UNLEASHED_RECOMP_SHADER_SPECIALIZATION
-    // With SPEC_CONSTANT_RELATIVE_FROM_MEMORY, the a0-indexed arrays are read through the pointer.
-    const GuestShader* vertexShader = g_pipelineState.vertexShader;
-    if (g_relativeFromMemory && vertexShader != nullptr && vertexShader->shaderCacheEntry != nullptr &&
-        (vertexShader->shaderCacheEntry->specConstantsMask & SPEC_CONSTANT_RELATIVE_FROM_MEMORY) != 0)
-    {
-        needed = true;
-    }
-#endif
-
-    if (!needed)
-        return;
-
-    auto& commandList = g_commandLists[g_frame];
-    for (size_t i = 0; i < 3; i++)
-    {
-        if (g_pendingRootAddresses[i] != g_pushedRootAddresses[i])
-        {
-            commandList->setGraphicsPushConstants(0, &g_pendingRootAddresses[i], 8 * i, 8);
-            g_pushedRootAddresses[i] = g_pendingRootAddresses[i];
-        }
-    }
-}
-#endif
-
-#ifdef UNLEASHED_RECOMP_CONSTANTS_UBO
 // Where the vertex/pixel/shared constant blocks currently live, and what set 4 was last bound to.
 struct ConstantsUboBinding
 {
@@ -1954,6 +2680,18 @@ struct ConstantsUboBinding
 };
 
 static ConstantsUboBinding g_constantsUboBinding;
+#endif
+
+#if defined(__SWITCH__)
+// SwitchDeko3DPushConstants (gpu/deko3d_port.h). While it is on, nothing is recorded in g_constantsUboBinding but in boundSet that its buffers
+// are bound (null asks for them again, as for the blocks in the upload memory).
+static deko3d_port::PushedConstants g_pushedConstants;
+// The same for the depth pre-pass's list (scene_passes.inl). A buffer of its own: that list is recorded beside the frame's but runs before
+// it, so what the frame's draws send is not there yet, and what it sends itself must not be what they find.
+static deko3d_port::PushedConstants g_prepassConstants;
+static RenderDescriptorSet* const PUSHED_CONSTANTS_BOUND = reinterpret_cast<RenderDescriptorSet*>(uintptr_t(1));
+static_assert(sizeof(g_vertexShaderConstants) == deko3d_port::PushedConstants::VERTEX_BYTES &&
+    sizeof(g_pixelShaderConstants) == deko3d_port::PushedConstants::PIXEL_BYTES && sizeof(SharedConstants) == deko3d_port::PushedConstants::SHARED_BYTES);
 #endif
 
 struct IntermediaryUploadAllocator
@@ -2001,7 +2739,15 @@ struct IntermediaryUploadAllocator
     }
 };
 
-static IntermediaryUploadAllocator g_intermediaryUploadAllocator;
+// SwitchPresentWithoutRecordWait: one per frame the render thread may still be recording (see Video::Present). The
+// D3D thread allocates from the current one; without the switch it is always the first.
+static IntermediaryUploadAllocator g_intermediaryUploadAllocators[2];
+static uint32_t g_intermediaryUploadAllocatorIndex = 0;
+
+static IntermediaryUploadAllocator& CurrentIntermediaryUploadAllocator()
+{
+    return g_intermediaryUploadAllocators[g_intermediaryUploadAllocatorIndex];
+}
 
 static std::vector<GuestResource*> g_tempResources[NUM_FRAMES];
 static std::vector<std::unique_ptr<RenderBuffer>> g_tempBuffers[NUM_FRAMES];
@@ -2112,15 +2858,20 @@ static ankerl::unordered_dense::set<GuestSurface*> g_liveSurfaces;
 
 static void ForgetFramebuffersOf(const RenderTexture* image)
 {
+    // (Round 15: with the variant that attaches the depth buffer read-only, keyed by the image with bit 0 set.)
+    const RenderTexture* const keys[] = { image, reinterpret_cast<const RenderTexture*>(reinterpret_cast<uintptr_t>(image) | 1) };
     for (GuestSurface* surface : g_liveSurfaces)
     {
-        auto findResult = surface->framebuffers.find(image);
-        if (findResult != surface->framebuffers.end())
+        for (const RenderTexture* key : keys)
         {
-            if (g_framebuffer == findResult->second.get())
-                g_framebuffer = nullptr;
+            auto findResult = surface->framebuffers.find(key);
+            if (findResult != surface->framebuffers.end())
+            {
+                if (g_framebuffer == findResult->second.get())
+                    g_framebuffer = nullptr;
 
-            surface->framebuffers.erase(findResult);
+                surface->framebuffers.erase(findResult);
+            }
         }
     }
 }
@@ -2180,6 +2931,7 @@ static void DestructTempResources()
 
 #if defined(__SWITCH__)
             ForgetDestroyedBuffer(buffer);
+            LeanForgetBuffer(buffer);
 #endif
 
             if (buffer->mappedMemory != nullptr)
@@ -2295,6 +3047,13 @@ static void AddBarrier(GuestBaseTexture* texture, RenderTextureLayout layout)
 {
     if (texture != nullptr && texture->layout != layout)
     {
+#if defined(__SWITCH__)
+        SceneNoteLayout(texture->texture, texture->format, texture->layout, layout);
+        if (g_prepassOpen && texture->texture == g_prepassDepthImage)
+            PrepassClose(PREPASS_CLOSE_READ);
+        if (g_halfLayersScene != nullptr && texture->texture == g_halfLayersScene)
+            HalfLayersClose();
+#endif
         g_barrierMap[texture->texture] = layout;
         texture->layout = layout;
     }
@@ -2320,22 +3079,17 @@ static void FlushBarriers()
     }
 }
 
+#ifdef UNLEASHED_RECOMP_D3D12
 static std::unique_ptr<uint8_t[]> g_shaderCache;
+#endif
 static std::unique_ptr<uint8_t[]> g_buttonBcDiff;
 
 static void LoadEmbeddedResources()
 {
-    if (g_vulkan)
-    {
-        g_shaderCache = std::make_unique<uint8_t[]>(g_spirvCacheDecompressedSize);
-        ZSTD_decompress(g_shaderCache.get(), g_spirvCacheDecompressedSize, g_compressedSpirvCache, g_spirvCacheCompressedSize);
-    }
 #ifdef UNLEASHED_RECOMP_D3D12
-    else
-    {
-        g_shaderCache = std::make_unique<uint8_t[]>(g_dxilCacheDecompressedSize);
-        ZSTD_decompress(g_shaderCache.get(), g_dxilCacheDecompressedSize, g_compressedDxilCache, g_dxilCacheCompressedSize);
-    }
+    // (deko3d's shader package is unpacked shader by shader, gpu/deko3d_port.cpp.)
+    g_shaderCache = std::make_unique<uint8_t[]>(g_dxilCacheDecompressedSize);
+    ZSTD_decompress(g_shaderCache.get(), g_dxilCacheDecompressedSize, g_compressedDxilCache, g_dxilCacheCompressedSize);
 #endif
 
     g_buttonBcDiff = decompressZstd(g_button_bc_diff, g_button_bc_diff_uncompressed_size);
@@ -2409,6 +3163,13 @@ struct RenderCommand
         {
             // SwitchPresentOnRenderThread: the render thread presents and starts the next frame itself.
             bool pipelined;
+            // SwitchPresentWithoutRecordWait: what the gamma pass reads from the game thread's state, as it was
+            // when Present sent the command (the game thread may be in its next frame when the pass is recorded).
+            bool captured;
+            bool xboxColorCorrection;
+            float brightness;
+            uint32_t viewportWidth;
+            uint32_t viewportHeight;
         } executeCommandList;
 #endif
 
@@ -2527,6 +3288,9 @@ struct RenderCommand
             int32_t baseVertexIndex; 
             uint32_t startIndex;
             uint32_t primCount;
+#if defined(__SWITCH__)
+            uint32_t walk; // unseen_walk::Verdict
+#endif
         } drawIndexedPrimitive;
 
         struct 
@@ -2716,9 +3480,67 @@ static uint32_t g_deadCopyWaitBudgetUs = 0; // left for this frame
 // time; at low resolutions, where the CPU limits the frame, the render thread never waits), for at most
 // this long per copy and per frame.
 static constexpr uint64_t DEAD_COPY_WAIT_MIN_BYTES = 4ull << 20;
+static constexpr uint64_t POST_DEAD_COPY_MIN_BYTES = 1ull << 20; // SwitchPostDeadCopies
 static constexpr uint32_t DEAD_COPY_WAIT_MAX_US = 1000;
 static constexpr uint32_t DEAD_COPY_WAIT_FRAME_US = 2000;
 static constexpr uint32_t DEAD_COPY_SCAN_MAX_COMMANDS = 4096;
+
+// Shows `visit` the commands that the render thread has not processed yet, in order, until it returns true. When those taken
+// run out, more are taken from the queue; the render thread waits for them (up to `waitUs`, which is reduced by the time
+// waited) only as long as `mayWait` is set, which `visit` may change. False: they ran out before.
+template<typename Visit>
+static bool WalkQueuedCommands(Visit&& visit, const bool& mayWait, uint32_t& waitUs)
+{
+    auto& lookahead = g_lookahead;
+    if (lookahead.batch != nullptr)
+    {
+        for (uint32_t k = lookahead.batchNext; k < lookahead.batchCount; k++)
+        {
+            if (visit(lookahead.batch[k]))
+                return true;
+        }
+    }
+
+    size_t offset = 0; // From head (which a compaction of the window moves).
+    while (true)
+    {
+        if (lookahead.head + offset == lookahead.tail)
+        {
+            const uint32_t timeoutUs = mayWait ? waitUs : 0;
+            const auto start = std::chrono::steady_clock::now();
+            const bool more = TakeMoreRenderCommands(timeoutUs);
+            if (timeoutUs != 0)
+            {
+                const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
+                const uint32_t waited = uint32_t(std::clamp<int64_t>(elapsed, 0, timeoutUs));
+                waitUs -= waited;
+                g_profilerDeadCopyWaitUs += waited;
+            }
+
+            if (!more)
+                return false;
+
+            continue;
+        }
+
+        const RenderCommand& cmd = lookahead.window[lookahead.head + offset];
+        offset++;
+
+        if (cmd.type == RenderCommandType::ExecuteCommandBatch)
+        {
+            const auto& args = cmd.executeCommandBatch;
+            for (uint32_t k = 0; k < args.count; k++)
+            {
+                if (visit(args.batch->commands[k]))
+                    return true;
+            }
+            continue;
+        }
+
+        if (visit(cmd))
+            return true;
+    }
+}
 
 // What happens first to `texture`'s contents, from the draw being flushed on, in the commands the render thread
 // has taken: a draw while it is in a texture slot (the draw being flushed included) or an update of it from the
@@ -2805,64 +3627,21 @@ static TextureFuture ScanTextureFuture(const GuestTexture* texture, uint32_t& wa
         };
 
     TextureFuture future = TextureFuture::UNKNOWN;
-    auto& lookahead = g_lookahead;
-    if (lookahead.batch != nullptr)
-    {
-        for (uint32_t k = lookahead.batchNext; k < lookahead.batchCount; k++)
-        {
-            if (visit(lookahead.batch[k], future))
-                return future;
-        }
-    }
-
-    size_t offset = 0; // From head (which a compaction of the window moves).
-    while (true)
-    {
-        if (lookahead.head + offset == lookahead.tail)
-        {
-            const uint32_t timeoutUs = mayWait ? waitUs : 0;
-            const auto start = std::chrono::steady_clock::now();
-            const bool more = TakeMoreRenderCommands(timeoutUs);
-            if (timeoutUs != 0)
-            {
-                const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
-                const uint32_t waited = uint32_t(std::clamp<int64_t>(elapsed, 0, timeoutUs));
-                waitUs -= waited;
-                g_profilerDeadCopyWaitUs += waited;
-            }
-
-            if (!more)
-                return TextureFuture::UNKNOWN;
-
-            continue;
-        }
-
-        const RenderCommand& cmd = lookahead.window[lookahead.head + offset];
-        offset++;
-
-        if (cmd.type == RenderCommandType::ExecuteCommandBatch)
-        {
-            const auto& args = cmd.executeCommandBatch;
-            for (uint32_t k = 0; k < args.count; k++)
-            {
-                if (visit(args.batch->commands[k], future))
-                    return future;
-            }
-            continue;
-        }
-
-        if (visit(cmd, future))
-            return future;
-    }
+    if (!WalkQueuedCommands([&](const RenderCommand& cmd) { return visit(cmd, future); }, mayWait, waitUs))
+        return TextureFuture::UNKNOWN;
+    return future;
 }
 
 // Before `surface` is written (a draw into it or a clear): its pending resolves whose textures are dead
 // (ScanTextureFuture) are dropped instead of copied. Every texel of such a texture is written again by a resolve
 // into it, or the texture is destroyed, before anything can read it, so no read ever sees what the copy would
 // have written; until then the texture keeps its old image, which nothing reads.
-static void DropDeadPendingResolves(GuestSurface* surface)
+static void DropDeadPendingResolves(GuestSurface* surface, bool fullScreenDraw = false)
 {
-    if (!g_skipDeadCopies || surface == nullptr || surface->destinationTextures.empty())
+    // SwitchPostDeadCopies: only before a full-screen draw, only large ones, and always waited for: the game sends the resolve
+    // that rewrites them right after such a draw.
+    const bool post = g_post.deadCopies && fullScreenDraw;
+    if ((!g_skipDeadCopies && !post) || surface == nullptr || surface->destinationTextures.empty())
         return;
 
     GuestTexture* dead[8];
@@ -2873,7 +3652,9 @@ static void DropDeadPendingResolves(GuestSurface* surface)
             break;
 
         const uint64_t bytes = uint64_t(texture->width) * texture->height * RenderFormatSize(texture->format);
-        uint32_t waitUs = bytes >= DEAD_COPY_WAIT_MIN_BYTES ? std::min(g_deadCopyWaitBudgetUs, DEAD_COPY_WAIT_MAX_US) : 0;
+        if (!g_skipDeadCopies && bytes < POST_DEAD_COPY_MIN_BYTES)
+            continue;
+        uint32_t waitUs = bytes >= (post ? POST_DEAD_COPY_MIN_BYTES : DEAD_COPY_WAIT_MIN_BYTES) ? std::min(g_deadCopyWaitBudgetUs, DEAD_COPY_WAIT_MAX_US) : 0;
         const uint32_t budget = waitUs;
         const TextureFuture future = ScanTextureFuture(texture, waitUs);
         g_deadCopyWaitBudgetUs -= std::min(g_deadCopyWaitBudgetUs, budget - waitUs);
@@ -3102,10 +3883,16 @@ static void EnqueueRenderCommand(const RenderCommand& cmd, bool flush = false)
     }
 }
 
+#if defined(__SWITCH__)
+#include <gpu/unseen_state.inl>
+#endif
+
 template<GuestRenderState TType>
 static void SetRenderState(GuestDevice* device, uint32_t value)
 {
 #if defined(__SWITCH__)
+    if (unseen_walk::g_watch) [[unlikely]]
+        UnseenWatch(&UnseenState::Device::states, TType, value);
     if (TType != D3DRS_ALPHATESTENABLE && g_skipRedundantRenderStates && RenderStateUnchanged(TType, value))
         return;
 #endif
@@ -3376,6 +4163,223 @@ static std::unique_ptr<RenderShader> g_copyColorShader;
 static ankerl::unordered_dense::map<RenderFormat, std::unique_ptr<RenderPipeline>> g_copyColorPipelines;
 static std::unique_ptr<RenderPipeline> g_copyDepthPipeline;
 
+#if defined(__SWITCH__)
+// [Switch] Round 15, SwitchSubmitTimeCopies. A resolve copy into a texture is recorded with copy_conditional_vs, which
+// draws it only if a word written just before the frame is submitted says so. The render thread follows each such
+// texture through the rest of the frame: its own image sampled by a draw (the texture in a slot that one of the draw's
+// shaders can read: the translator's sampler masks, every slot for the port's own shaders) or updated from the CPU,
+// or the frame ending first, means the copy is drawn; its image entirely rewritten first in the same frame (by
+// another copy into it, which is drawn or itself never read, or by a hand-over of a surface's image) or the texture
+// destroyed means nothing can read what the copy would have written, and it draws nothing. (While a resolve into the
+// texture waits, its slots sample the surface, not its image.) Every barrier, layout and pass is recorded as before.
+static bool g_submitTimeCopies = false;
+static constexpr uint32_t CONDITIONAL_COPY_SLOTS = 256;
+
+// [Switch] Round 15, ported from MarathonRecomp-NX: SwitchCopyKeepsVertexConstants and
+// SwitchReadOnlyDepthSampling (see where each is used); and SwitchSampledSlotResolves, the translator's sampler masks
+// in the lazy depth resolves.
+static bool g_copyKeepsVertexConstants = false;
+static bool g_sampledSlotResolves = false;
+static bool g_readOnlyDepthSampling = false;
+static bool g_depthReadOnly = false;               // the draw being flushed attaches its depth buffer read-only
+static bool g_lastFramebufferDepthReadOnly = false; // how the framebuffer the last draw selected attaches it
+static std::unique_ptr<RenderBuffer> g_conditionalCopyBuffers[NUM_FRAMES];
+static uint32_t* g_conditionalCopyWords[NUM_FRAMES];
+static uint64_t g_conditionalCopyAddresses[NUM_FRAMES];
+static std::unique_ptr<RenderShader> g_copyConditionalShader;
+static ankerl::unordered_dense::map<RenderFormat, std::unique_ptr<RenderPipeline>> g_conditionalCopyColorPipelines;
+static std::unique_ptr<RenderPipeline> g_conditionalCopyDepthPipeline;
+
+// A copy into a texture (a resolve), or into a surface (SwitchDepthRestoreAlias's copy of the aliased depth).
+struct ConditionalCopy
+{
+    const GuestTexture* texture;
+    const GuestSurface* surface;
+    uint32_t slot;
+    bool decided;
+    bool drawn;
+};
+
+// This frame's, in recording order (the slot is the index).
+static std::vector<ConditionalCopy> g_conditionalCopies;
+
+// The texture slots a shader can sample (every slot for one of the port's own, which has no cache entry).
+static uint32_t TextureSlotsRead(const GuestShader* shader)
+{
+    if (shader == nullptr || shader->shaderCacheEntry == nullptr)
+        return 0xFFFF;
+
+    return shader->shaderCacheEntry->textureSlotsRead & 0xFFFF;
+}
+
+// The texture's image is rewritten entirely, or the texture is destroyed: its copies of this frame not decided yet
+// are never read.
+static void NoteConditionalCopyRewrite(const GuestTexture* texture)
+{
+    for (ConditionalCopy& copy : g_conditionalCopies)
+    {
+        if (!copy.decided && copy.texture == texture)
+        {
+            copy.decided = true;
+            copy.drawn = false;
+        }
+    }
+}
+
+// The texture's image may be read: its copies of this frame not decided yet are drawn.
+static void NoteConditionalCopyRead(const GuestTexture* texture)
+{
+    for (ConditionalCopy& copy : g_conditionalCopies)
+    {
+        if (!copy.decided && copy.texture == texture)
+        {
+            copy.decided = true;
+            copy.drawn = true;
+        }
+    }
+}
+
+// Before a draw (its resolves and hand-overs done): the followed textures whose own image is in a slot that one of
+// its shaders can read.
+static void NoteConditionalCopyReads()
+{
+    const uint32_t slots = TextureSlotsRead(g_pipelineState.vertexShader) | TextureSlotsRead(g_pipelineState.pixelShader);
+    for (ConditionalCopy& copy : g_conditionalCopies)
+    {
+        if (copy.decided || copy.texture == nullptr || copy.texture->sourceSurface != nullptr)
+            continue;
+
+        for (uint32_t i = 0; i < std::size(g_textures); i++)
+        {
+            if ((slots & (1u << i)) != 0 && g_textures[i] == copy.texture)
+            {
+                copy.decided = true;
+                copy.drawn = true;
+                break;
+            }
+        }
+    }
+}
+
+static bool CanCopyConditionally(const GuestTexture* texture)
+{
+    return g_submitTimeCopies && texture->patchedTexture == nullptr && texture->recreatedCubeMapTexture == nullptr &&
+        g_conditionalCopies.size() < CONDITIONAL_COPY_SLOTS;
+}
+
+// The word of a copy into `texture` (drawn unless decided otherwise at submit).
+static uint32_t BeginConditionalCopy(const GuestTexture* texture)
+{
+    const uint32_t slot = uint32_t(g_conditionalCopies.size());
+    g_conditionalCopyWords[g_frame][slot] = 1;
+    g_conditionalCopies.push_back({ texture, nullptr, slot, false, true });
+    return slot;
+}
+
+// The same for a copy into a depth surface (SwitchDepthRestoreAlias): drawn if anything uses the surface before a
+// depth clear (which rewrites every pixel) or its destruction in the same frame.
+static uint32_t BeginConditionalSurfaceCopy(const GuestSurface* surface)
+{
+    const uint32_t slot = uint32_t(g_conditionalCopies.size());
+    g_conditionalCopyWords[g_frame][slot] = 1;
+    g_conditionalCopies.push_back({ nullptr, surface, slot, false, true });
+    return slot;
+}
+
+static void NoteConditionalSurfaceUse(const GuestSurface* surface)
+{
+    if (surface == nullptr)
+        return;
+
+    for (ConditionalCopy& copy : g_conditionalCopies)
+    {
+        if (!copy.decided && copy.surface == surface)
+        {
+            copy.decided = true;
+            copy.drawn = true;
+        }
+    }
+}
+
+static void NoteConditionalSurfaceRewrite(const GuestSurface* surface)
+{
+    if (surface == nullptr)
+        return;
+
+    for (ConditionalCopy& copy : g_conditionalCopies)
+    {
+        if (!copy.decided && copy.surface == surface)
+        {
+            copy.decided = true;
+            copy.drawn = false;
+        }
+    }
+}
+
+// [Switch] Round 15, SwitchDepthRestoreAlias (see TryDepthRestoreAlias): the depth buffer a restore draw would have
+// filled with another depth buffer's values, standing for that buffer until the two would differ.
+struct DepthAlias
+{
+    GuestSurface* target = nullptr;
+    GuestSurface* source = nullptr;
+};
+
+static bool g_depthRestoreAlias = false;
+static DepthAlias g_depthAlias;
+static void MaterializeDepthAlias(bool conditional);
+
+// The constants of a copy whose word is at 'slot' (copy_conditional_vs), before its draw.
+static void PushConditionalCopyConstants(RenderCommandList* commandList, uint32_t descriptorIndex, uint32_t slot)
+{
+    // The frame's words are the vertex shader's first uniform buffer, and the next draw's constants are bound again.
+    const uint32_t constants[] = { descriptorIndex, slot };
+    commandList->setGraphicsPushConstants(0, constants, 0, sizeof(constants));
+    plume::Deko3DBindUniform(commandList, 0, g_conditionalCopyAddresses[g_frame], CONDITIONAL_COPY_SLOTS * sizeof(uint32_t));
+    g_constantsUboBinding.boundSet = nullptr;
+}
+
+static RenderPipeline* ConditionalCopyPipeline(RenderFormat format)
+{
+    if (format == RenderFormat::D32_FLOAT)
+        return g_conditionalCopyDepthPipeline.get();
+
+    auto& pipeline = g_conditionalCopyColorPipelines[format];
+    if (pipeline == nullptr)
+    {
+        RenderGraphicsPipelineDesc desc;
+        desc.pipelineLayout = g_pipelineLayout.get();
+        desc.vertexShader = g_copyConditionalShader.get();
+        desc.pixelShader = g_copyColorShader.get();
+        desc.renderTargetFormat[0] = format;
+        desc.renderTargetBlend[0] = RenderBlendDesc::Copy();
+        desc.renderTargetCount = 1;
+        pipeline = g_device->createGraphicsPipeline(desc);
+    }
+
+    return pipeline.get();
+}
+
+// Just before the frame is submitted: each copy's word (a copy still followed at the end of the frame is drawn).
+static void FinishConditionalCopies()
+{
+    if (g_conditionalCopies.empty())
+        return;
+
+    uint32_t* words = g_conditionalCopyWords[g_frame];
+    for (const ConditionalCopy& copy : g_conditionalCopies)
+    {
+        const bool drawn = !copy.decided || copy.drawn;
+        words[copy.slot] = drawn ? 1 : 0;
+        if (drawn)
+            g_profilerSubmitCopiesKept++;
+        else
+            g_profilerSubmitCopiesDropped++;
+    }
+
+    g_conditionalCopies.clear();
+}
+#endif
+
 static std::unique_ptr<RenderShader> g_resolveMsaaColorShaders[3];
 static ankerl::unordered_dense::map<RenderFormat, std::array<std::unique_ptr<RenderPipeline>, 3>> g_resolveMsaaColorPipelines;
 static std::unique_ptr<RenderPipeline> g_resolveMsaaDepthPipelines[3];
@@ -3396,39 +4400,155 @@ static GuestShader* g_csdShader;
 
 static std::unique_ptr<GuestShader> g_enhancedMotionBlurShader;
 
-#ifdef UNLEASHED_RECOMP_D3D12
-
-#define CREATE_SHADER(NAME) \
-    g_device->createShader( \
-        g_vulkan ? g_##NAME##_spirv : g_##NAME##_dxil, \
-        g_vulkan ? sizeof(g_##NAME##_spirv) : sizeof(g_##NAME##_dxil), \
-        "main", \
-        g_vulkan ? RenderShaderFormat::SPIRV : RenderShaderFormat::DXIL)
-
-#else
-
-#define CREATE_SHADER(NAME) \
-    g_device->createShader(g_##NAME##_spirv, sizeof(g_##NAME##_spirv), "main", RenderShaderFormat::SPIRV)
-
-#endif
-
-#ifdef UNLEASHED_RECOMP_CONSTANTS_UBO
-static bool SpirvReadsConstantsThroughUbo(const uint8_t* data, size_t size);
-
-// Hand-written shaders that replace game shaders: draws with them skip the push-constant pointers when
-// the SPIR-V reads its constants through set 4, like the translated shaders.
-#define MARK_CONSTANTS_THROUGH_UBO(GUEST_SHADER, NAME) \
-    (GUEST_SHADER)->constantsThroughUbo.store(SpirvReadsConstantsThroughUbo(g_##NAME##_spirv, sizeof(g_##NAME##_spirv)), std::memory_order_release)
-#else
-#define MARK_CONSTANTS_THROUGH_UBO(GUEST_SHADER, NAME)
-#endif
-
-#ifdef _WIN32
-static bool DetectWine()
+#if defined(__SWITCH__)
+// The game's full-screen pixel shaders that the port has a cheaper one for (shader/deko3d/post_*), each with its switch
+// (PostSwitches) and a second form that claims more registers (SwitchPostRegisters). Bound in the game's one's place by
+// ProcSetPixelShader; the same inputs, constants and target. One that could not be made stays null: the game's own is drawn.
+struct PostCode
 {
-    HMODULE dllHandle = GetModuleHandle("ntdll.dll");
-    return dllHandle != nullptr && GetProcAddress(dllHandle, "wine_get_version") != nullptr;
+    const unsigned char* data = nullptr;
+    size_t size = 0;
+};
+
+struct PostShader
+{
+    XXH64_hash_t hash;
+    bool PostSwitches::* on;
+    PostCode code[2];
+    std::unique_ptr<GuestShader> shader[2];
+};
+
+#define POST_CODE(NAME) PostCode{ g_##NAME, sizeof(g_##NAME) }
+
+// The first line whose switch is on counts.
+static PostShader g_postShaders[] = {
+    // Motion blur.
+    { 0x6B9732B4CD7E7740, &PostSwitches::motionBlur, { POST_CODE(post_motion_blur_ps), POST_CODE(post_motion_blur_regs_ps) } },
+    { 0x6B9732B4CD7E7740, &PostSwitches::motionBlurUnseen, { POST_CODE(post_motion_blur_unseen_ps) } },
+    { 0x6B9732B4CD7E7740, &PostSwitches::lean, { POST_CODE(post_motion_blur_every_ps) } },
+    // Downsampling: the bright parts, the luminance's steps, the depth of field's half-size picture.
+    { 0x3016DA5F348C87A7, &PostSwitches::downsample96, { POST_CODE(post_downsample_96_ps) } },
+    { 0x3016DA5F348C87A7, &PostSwitches::downsample48, { POST_CODE(post_downsample_48_ps) } },
+    { 0x3016DA5F348C87A7, &PostSwitches::downsample24, { POST_CODE(post_downsample_24_ps) } },
+    // Depth of field: how blurred a pixel is, and the mix, each with and without a mark for the sky.
+    { 0xC20BFEE4B086F5EF, &PostSwitches::shortFocus, { POST_CODE(post_dof_alpha_sky_short_ps) } },
+    { 0x6B812461EA74928D, &PostSwitches::shortFocus, { POST_CODE(post_dof_alpha_short_ps) } },
+    { 0xC20BFEE4B086F5EF, &PostSwitches::lean, { POST_CODE(post_dof_alpha_sky_ps) } },
+    { 0x6B812461EA74928D, &PostSwitches::lean, { POST_CODE(post_dof_alpha_ps) } },
+    { 0x65325B9C7DA3DB04, &PostSwitches::dofMix, { POST_CODE(post_dof_mix_sky_ps) } },
+    { 0xFB79F59782376846, &PostSwitches::dofMix, { POST_CODE(post_dof_mix_ps) } },
+    { 0x65325B9C7DA3DB04, &PostSwitches::mixFocus, { POST_CODE(post_dof_mix_sky_focus_ps) } },
+    { 0xFB79F59782376846, &PostSwitches::mixFocus, { POST_CODE(post_dof_mix_focus_ps) } },
+    // Light shafts: three to five passes of eight reads a pixel.
+    { 0x66578F29004F8FD0, &PostSwitches::lightShafts, { POST_CODE(post_light_shaft_ps), POST_CODE(post_light_shaft_regs_ps) } },
+    // The glare's blurs, 12 and 15 reads: only the form with more registers.
+    { 0x9FA5AACB5B14A226, &PostSwitches::registers, { {}, POST_CODE(post_star_12_regs_ps) } },
+    { 0x50700665A5F55DFE, &PostSwitches::registers, { {}, POST_CODE(post_star_15_regs_ps) } },
+};
+
+static std::unique_ptr<GuestShader> CreatePostShader(const PostCode& code, bool neverDiscards)
+{
+    if (code.data == nullptr)
+        return nullptr;
+
+    auto shader = g_device->createShader(code.data, code.size, "main", RenderShaderFormat::DEKO3D);
+    if (shader == nullptr)
+    {
+        fprintf(stderr, "[post] a shader could not be made: the game's own is drawn\n");
+        return nullptr;
+    }
+
+    auto guestShader = std::make_unique<GuestShader>(ResourceType::PixelShader);
+    guestShader->shader = std::move(shader);
+    guestShader->neverDiscards = neverDiscards;
+    return guestShader;
 }
+
+// SwitchPostMergeGlow: the depth of field's two "how blurred" shaders with the glow in their colour (GlowWaitsForNextDraw).
+struct GlowShader
+{
+    XXH64_hash_t depthOfField;
+    PostCode code[2]; // The second for SwitchPostShortFocus.
+    std::unique_ptr<GuestShader> shader[2];
+};
+
+static GlowShader g_glowShaders[] = {
+    { 0xC20BFEE4B086F5EF, { POST_CODE(post_glow_dof_sky_ps), POST_CODE(post_glow_dof_sky_short_ps) } },
+    { 0x6B812461EA74928D, { POST_CODE(post_glow_dof_ps), POST_CODE(post_glow_dof_short_ps) } },
+};
+
+static GuestShader* GlowShaderFor(XXH64_hash_t depthOfField)
+{
+    for (const auto& glow : g_glowShaders)
+    {
+        if (glow.depthOfField == depthOfField)
+            return g_post.shortFocus && glow.shader[1] != nullptr ? glow.shader[1].get() : glow.shader[0].get();
+    }
+    return nullptr;
+}
+
+static void CreatePostShaders()
+{
+    for (auto& glow : g_glowShaders)
+    {
+        for (size_t i = 0; i < std::size(glow.shader); i++)
+            glow.shader[i] = CreatePostShader(glow.code[i], true);
+    }
+
+    for (auto& post : g_postShaders)
+    {
+        for (size_t i = 0; i < std::size(post.shader); i++)
+            post.shader[i] = CreatePostShader(post.code[i], true);
+    }
+}
+
+// The shader drawn in the place of the game's one, null for the game's own. A form with more registers that does not exist
+// is the plain form.
+static GuestShader* PostShaderFor(XXH64_hash_t hash)
+{
+    for (const auto& post : g_postShaders)
+    {
+        if (post.hash != hash || !(g_post.*post.on))
+            continue;
+        if (g_post.registers && post.shader[1] != nullptr)
+            return post.shader[1].get();
+        if (post.shader[0] != nullptr)
+            return post.shader[0].get();
+    }
+    return nullptr;
+}
+
+// The game's shader that `shader` is, or that it is drawn in the place of; 0 for one of the port's own.
+static XXH64_hash_t GameShaderHash(const GuestShader* shader)
+{
+    if (shader == nullptr)
+        return 0;
+    if (shader->shaderCacheEntry != nullptr)
+        return shader->shaderCacheEntry->hash;
+    for (const auto& post : g_postShaders)
+    {
+        if (shader == post.shader[0].get() || shader == post.shader[1].get())
+            return post.hash;
+    }
+    return 0;
+}
+#endif
+
+#if defined(__SWITCH__)
+
+#define CREATE_SHADER(NAME) \
+    g_device->createShader(g_##NAME##_deko3d, sizeof(g_##NAME##_deko3d), "main", RenderShaderFormat::DEKO3D)
+
+// [deko3d] A sampler word is the upper part of a texture handle; the shaders put the texture's index under it.
+static constexpr uint32_t SAMPLER_WORD_SHIFT = deko3d_port::SAMPLER_SHIFT;
+
+#else
+
+#define CREATE_SHADER(NAME) \
+    g_device->createShader(g_##NAME##_dxil, sizeof(g_##NAME##_dxil), "main", RenderShaderFormat::DXIL)
+
+static constexpr uint32_t SAMPLER_WORD_SHIFT = 0;
+
 #endif
 
 static constexpr size_t TEXTURE_DESCRIPTOR_SIZE = 65536;
@@ -3437,9 +4557,7 @@ static constexpr size_t TEXTURE_DESCRIPTOR_SIZE = 65536;
 static uint32_t g_textureDescriptorCount = TEXTURE_DESCRIPTOR_SIZE;
 
 #if defined(__SWITCH__)
-// [Switch] SwitchCompactTextureHeap: 16,384 entries, 64 KB with NVK's 4-byte descriptors, which is the
-// most NVK reads from a hardware constant bank (NVK_MAX_CBUF_SIZE). With 65,536 entries every texture
-// fetch first loads its descriptor from memory. Measured at the hub: GPU frame 22.65 -> 21.30 ms; play
+// [Switch] SwitchCompactTextureHeap: 16,384 entries. The table is written every frame a texture comes or goes; play
 // sessions used fewer than 2,048 descriptors. A texture that finds the heap full gets the null 2D
 // descriptor (logged once), so it would render black.
 static constexpr uint32_t TEXTURE_DESCRIPTOR_COMPACT_SIZE = 16384;
@@ -3487,8 +4605,12 @@ static constexpr size_t SAMPLER_DESCRIPTOR_SIZE = 1024;
 
 static std::unique_ptr<GuestTexture> g_imFontTexture;
 static std::unique_ptr<RenderPipelineLayout> g_imPipelineLayout;
+static GuestShader* g_moviePixelShader; // (ScreenShaderInit.)
+
 static std::unique_ptr<RenderPipeline> g_imPipeline;
 static std::unique_ptr<RenderPipeline> g_imAdditivePipeline;
+
+static void CreateImGuiPipelines(std::unique_ptr<RenderPipeline>& blended, std::unique_ptr<RenderPipeline>& additive, bool interfaceLayer);
 
 template<typename T>
 static void ExecuteCopyCommandList(const T& function)
@@ -3521,9 +4643,52 @@ struct ImGuiPushConstants
     ImVec2 scale{ 1.0f, 1.0f };
     ImVec2 proceduralOrigin{ 0.0f, 0.0f };
     float outline{};
+#if defined(__SWITCH__)
+    uint32_t textureIndex{}; // texture2DDescriptorIndex without the font's flag.
+#endif
 };
 
 extern ImFontBuilderIO g_fontBuilderIO;
+
+static void CreateImGuiPipelines(std::unique_ptr<RenderPipeline>& blended, std::unique_ptr<RenderPipeline>& additive, bool interfaceLayer)
+{
+    auto vertexShader = CREATE_SHADER(imgui_vs);
+    auto pixelShader = CREATE_SHADER(imgui_ps);
+
+    RenderInputElement inputElements[3];
+    inputElements[0] = RenderInputElement("POSITION", 0, 0, RenderFormat::R32G32_FLOAT, 0, offsetof(ImDrawVert, pos));
+    inputElements[1] = RenderInputElement("TEXCOORD", 0, 1, RenderFormat::R32G32_FLOAT, 0, offsetof(ImDrawVert, uv));
+    inputElements[2] = RenderInputElement("COLOR", 0, 2, RenderFormat::R8G8B8A8_UNORM, 0, offsetof(ImDrawVert, col));
+
+    RenderInputSlot inputSlot(0, sizeof(ImDrawVert));
+
+    RenderGraphicsPipelineDesc pipelineDesc;
+    pipelineDesc.pipelineLayout = g_imPipelineLayout.get();
+    pipelineDesc.vertexShader = vertexShader.get();
+    pipelineDesc.pixelShader = pixelShader.get();
+    pipelineDesc.renderTargetFormat[0] = BACKBUFFER_FORMAT;
+    pipelineDesc.renderTargetBlend[0] = RenderBlendDesc::AlphaBlend();
+    pipelineDesc.renderTargetCount = 1;
+    pipelineDesc.inputElements = inputElements;
+    pipelineDesc.inputElementsCount = std::size(inputElements);
+    pipelineDesc.inputSlots = &inputSlot;
+    pipelineDesc.inputSlotsCount = 1;
+
+    // SwitchLsfgSceneOnly: the same colours, and in the alpha what is left of what is below.
+    auto& blend = pipelineDesc.renderTargetBlend[0];
+    if (interfaceLayer)
+    {
+        blend.srcBlendAlpha = RenderBlend::ZERO;
+        blend.dstBlendAlpha = RenderBlend::INV_SRC_ALPHA;
+        blend.blendOpAlpha = RenderBlendOperation::ADD;
+    }
+    blended = g_device->createGraphicsPipeline(pipelineDesc);
+
+    blend.dstBlend = RenderBlend::ONE;
+    if (interfaceLayer)
+        blend.dstBlendAlpha = RenderBlend::ONE;
+    additive = g_device->createGraphicsPipeline(pipelineDesc);
+}
 
 static void CreateImGuiBackend()
 {
@@ -3638,31 +4803,7 @@ static void CreateImGuiBackend()
     pipelineLayoutBuilder.end();
     g_imPipelineLayout = pipelineLayoutBuilder.create(g_device.get());
 
-    auto vertexShader = CREATE_SHADER(imgui_vs);
-    auto pixelShader = CREATE_SHADER(imgui_ps);
-
-    RenderInputElement inputElements[3];
-    inputElements[0] = RenderInputElement("POSITION", 0, 0, RenderFormat::R32G32_FLOAT, 0, offsetof(ImDrawVert, pos));
-    inputElements[1] = RenderInputElement("TEXCOORD", 0, 1, RenderFormat::R32G32_FLOAT, 0, offsetof(ImDrawVert, uv));
-    inputElements[2] = RenderInputElement("COLOR", 0, 2, RenderFormat::R8G8B8A8_UNORM, 0, offsetof(ImDrawVert, col));
-
-    RenderInputSlot inputSlot(0, sizeof(ImDrawVert));
-
-    RenderGraphicsPipelineDesc pipelineDesc;
-    pipelineDesc.pipelineLayout = g_imPipelineLayout.get();
-    pipelineDesc.vertexShader = vertexShader.get();
-    pipelineDesc.pixelShader = pixelShader.get();
-    pipelineDesc.renderTargetFormat[0] = BACKBUFFER_FORMAT;
-    pipelineDesc.renderTargetBlend[0] = RenderBlendDesc::AlphaBlend();
-    pipelineDesc.renderTargetCount = 1;
-    pipelineDesc.inputElements = inputElements;
-    pipelineDesc.inputElementsCount = std::size(inputElements);
-    pipelineDesc.inputSlots = &inputSlot;
-    pipelineDesc.inputSlotsCount = 1;
-    g_imPipeline = g_device->createGraphicsPipeline(pipelineDesc);
-
-    pipelineDesc.renderTargetBlend[0].dstBlend = RenderBlend::ONE;
-    g_imAdditivePipeline = g_device->createGraphicsPipeline(pipelineDesc);
+    CreateImGuiPipelines(g_imPipeline, g_imAdditivePipeline, false);
 
 #ifndef ENABLE_IM_FONT_ATLAS_SNAPSHOT
     ImFontAtlasSnapshot snapshot;
@@ -3691,8 +4832,69 @@ static void CreateImGuiBackend()
 #endif
 }
 
+// The brightness pass, which takes the intermediary texture into the swap chain's image (gamma_correction_ps).
+struct GammaPassConstants
+{
+    float gammaR;
+    float gammaG;
+    float gammaB;
+    uint32_t textureDescriptorIndex;
+
+    int32_t viewportOffsetX;
+    int32_t viewportOffsetY;
+    int32_t viewportWidth;
+    int32_t viewportHeight;
+};
+
+static GammaPassConstants GammaConstantsFor(bool xboxColorCorrection, float brightness, uint32_t viewportWidth, uint32_t viewportHeight)
+{
+    GammaPassConstants constants;
+    if (xboxColorCorrection)
+    {
+        constants.gammaR = 1.2f;
+        constants.gammaG = 1.17f;
+        constants.gammaB = 0.98f;
+    }
+    else
+    {
+        constants.gammaR = 1.0f;
+        constants.gammaG = 1.0f;
+        constants.gammaB = 1.0f;
+    }
+
+    float offset = (brightness - 0.5f) * 1.2f;
+
+    constants.gammaR = 1.0f / std::clamp(constants.gammaR + offset, 0.1f, 4.0f);
+    constants.gammaG = 1.0f / std::clamp(constants.gammaG + offset, 0.1f, 4.0f);
+    constants.gammaB = 1.0f / std::clamp(constants.gammaB + offset, 0.1f, 4.0f);
+    constants.textureDescriptorIndex = g_intermediaryBackBufferTextureDescriptorIndex;
+
+    constants.viewportOffsetX = (int32_t(g_swapChain->getWidth()) - int32_t(viewportWidth)) / 2;
+    constants.viewportOffsetY = (int32_t(g_swapChain->getHeight()) - int32_t(viewportHeight)) / 2;
+    constants.viewportWidth = viewportWidth;
+    constants.viewportHeight = viewportHeight;
+    return constants;
+}
+
+#if defined(__SWITCH__)
+#include <gpu/frame_generation.inl>
+#endif
+
+// What the frame's last picture goes into (the swap chain is valid): the swap chain's image, or the frame generation's in its place.
+static RenderTexture* OutputTexture()
+{
+#if defined(__SWITCH__)
+    if (g_frameGeneration.frame)
+        return g_frameGeneration.textures[g_frameGeneration.turn].get();
+#endif
+    return g_swapChain->getTexture(g_backBufferIndex);
+}
+
 static void CheckSwapChain()
 {
+#if defined(__SWITCH__)
+    if (!FrameGenerationBeforeSwapChain())
+#endif
     g_swapChain->setVsyncEnabled(Config::VSync);
     g_swapChainValid &= !g_swapChain->needsResize();
 
@@ -3700,11 +4902,18 @@ static void CheckSwapChain()
     {
         Video::WaitForGPU();
         g_backBuffer->framebuffers.clear();
+#if defined(__SWITCH__)
+        LastCopyForgetSwapImages();
+#endif
         g_swapChainValid = g_swapChain->resize();
         g_needsResize = g_swapChainValid;
     }
 
+#if defined(__SWITCH__)
+    if (g_swapChainValid && !FrameGenerationTakesFrame())
+#else
     if (g_swapChainValid)
+#endif
     {
         g_swapChainAcquireProfiler.Begin();
         g_swapChainValid = g_swapChain->acquireTexture(g_acquireSemaphores[g_frame].get(), &g_backBufferIndex);
@@ -3717,6 +4926,73 @@ static void CheckSwapChain()
     g_backBuffer->width = Video::s_viewportWidth;
     g_backBuffer->height = Video::s_viewportHeight;
 }
+
+#if defined(__SWITCH__)
+// While a frame is being recorded, before textures of our own that the frames before may still use go. (Not
+// Video::WaitForGPU. The last use of this frame's own list was over before it began.)
+static void WaitForEarlierFrames()
+{
+    for (uint32_t i = 0; i < NUM_FRAMES; i++)
+    {
+        if (i != g_frame && g_commandListStates[i])
+        {
+            g_queue->waitForCommandFence(g_commandFences[i].get());
+            g_commandListStates[i] = false;
+        }
+    }
+}
+
+// SwitchFsr3 (deko3d_fsr3.h). While a frame is recorded: the camera its scene is drawn with, out of the draws' own constants
+// (NoteTemporalDraw), and the velocity map its motion blur read. DrawFsr3 takes them where the finished scene is copied into the
+// back buffer. The scene of a frame is shifted by a part of a pixel only when the frame before it was drawn that way: the
+// picture never shakes without the pass that makes it stand.
+struct TemporalScene
+{
+    bool live = false; // This frame's draws are looked at.
+    bool jittered = false; // They are shifted.
+    bool shifted = false; // The viewport set last is.
+    bool ran = false; // The upscaler drew this frame.
+    bool hasTextures = false;
+    float jitter[2]{};
+    deko3d_port::fsr3::SceneCamera camera;
+    deko3d_port::fsr3::History history;
+    GuestTexture* velocity = nullptr;
+};
+static TemporalScene g_temporal;
+
+static void BeginTemporalFrame()
+{
+    auto& t = g_temporal;
+    const bool ran = t.ran;
+    if (t.shifted)
+        g_dirtyStates.viewport = true;
+    t.live = g_post.fsr3;
+    t.jittered = t.shifted = t.ran = false;
+    t.jitter[0] = t.jitter[1] = 0.0f;
+    t.velocity = nullptr;
+    t.camera.Clear();
+
+    if (!t.live)
+    {
+        t.history.ok = false;
+        if (t.hasTextures)
+        {
+            WaitForEarlierFrames();
+            deko3d_port::fsr3::Drop();
+            t.hasTextures = false;
+        }
+        return;
+    }
+
+    t.jittered = ran && t.history.ok;
+    if (t.jittered)
+    {
+        const auto jitter = deko3d_port::fsr3::Jitter(t.history.index++, deko3d_port::fsr3::JitterPhases(Video::SceneWidth(), Video::s_viewportWidth));
+        t.jitter[0] = jitter[0];
+        t.jitter[1] = jitter[1];
+    }
+}
+#endif
 
 static void BeginCommandList()
 {
@@ -3734,6 +5010,17 @@ static void BeginCommandList()
 
         bool usingIntermediaryTexture = (width != g_swapChain->getWidth()) || (height != g_swapChain->getHeight()) ||
             Config::XboxColorCorrection || (abs(Config::Brightness - 0.5f) > 0.001f);
+#if defined(__SWITCH__)
+        usingIntermediaryTexture |= Config::SwitchFrameDumpEvery > 0;
+#endif
+#if defined(__SWITCH__)
+        g_cmaa2OnWholePicture = Config::SwitchCmaa2 == 2;
+        ReadPostSwitches();
+        g_sceneCopyIsFiltered = g_post.antiAliasing != EPostAntiAliasing::Off || g_post.fsr3 || g_cmaa2OnWholePicture;
+        g_sceneCopyDue = g_sceneCopyIsFiltered || g_post.upscaler != EUpscaler::Bilinear;
+        BeginTemporalFrame();
+        usingIntermediaryTexture |= g_cmaa2OnWholePicture;
+#endif
 
         if (usingIntermediaryTexture)
         {
@@ -3752,13 +5039,16 @@ static void BeginCommandList()
                 g_intermediaryBackBufferTextureHeight = height;
 
                 g_backBuffer->framebuffers.clear();
+#if defined(__SWITCH__)
+                deko3d_port::smooth::ForgetTargets();
+#endif
             }
 
             g_backBuffer->texture = g_intermediaryBackBufferTexture.get();
         }
         else
         {
-            g_backBuffer->texture = g_swapChain->getTexture(g_backBufferIndex);
+            g_backBuffer->texture = OutputTexture();
         }
     }
     else
@@ -3767,6 +5057,9 @@ static void BeginCommandList()
     }
 
     g_backBuffer->layout = RenderTextureLayout::UNKNOWN;
+#if defined(__SWITCH__)
+    SceneOnlyBeginFrame();
+#endif
 
     for (size_t i = 0; i < 16; i++)
     {
@@ -3776,6 +5069,7 @@ static void BeginCommandList()
         g_sharedConstants.texture3DIndices[i] = TEXTURE_DESCRIPTOR_NULL_TEXTURE_3D;
         g_sharedConstants.textureCubeIndices[i] = TEXTURE_DESCRIPTOR_NULL_TEXTURE_CUBE;
     }
+    std::fill_n(g_sharedConstants.halfTexel, 2, 0.5f);
     g_sharedConstants.gatherableSlots = 0;
 
     memset(g_textures, 0, sizeof(g_textures));
@@ -3787,6 +5081,12 @@ static void BeginCommandList()
 
     auto& commandList = g_commandLists[g_frame];
 
+#if defined(__SWITCH__)
+    GpuPhaseBeforeList();
+    PrepassBeginFrame();
+    HalfLayersBeginFrame();
+    LastCopyBeginFrame();
+#endif
     commandList->begin();
     commandList->resetQueryPool(g_queryPools[g_frame].get(), 0, NUM_QUERIES);
     commandList->writeTimestamp(g_queryPools[g_frame].get(), 0);
@@ -3819,7 +5119,12 @@ static void ApplyLowEndDefaults()
 {
     bool changed = false;
 
+#if defined(__SWITCH__)
+    // SwitchPostAntiAliasing (CMAA2) smooths the finished scene: MSAA under it would be paid for on top. A config.toml that names one keeps it.
+    ApplyLowEndDefault(Config::AntiAliasing, EAntiAliasing::None, changed);
+#else
     ApplyLowEndDefault(Config::AntiAliasing, EAntiAliasing::MSAA2x, changed);
+#endif
     ApplyLowEndDefault(Config::ShadowResolution, EShadowResolution::Original, changed);
     ApplyLowEndDefault(Config::TransparencyAntiAliasing, false, changed);
     ApplyLowEndDefault(Config::GITextureFiltering, EGITextureFiltering::Bilinear, changed);
@@ -3830,7 +5135,7 @@ static void ApplyLowEndDefaults()
     }
 }
 
-bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
+bool Video::CreateHostDevice(const char *sdlVideoDriver)
 {
 #if defined(__SWITCH__)
     // Before the first render command: the batches' producer must not change while commands are queued.
@@ -3851,137 +5156,43 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
     GameWindow::Init(sdlVideoDriver);
 
 #ifdef UNLEASHED_RECOMP_D3D12
-    g_vulkan = DetectWine() || Config::GraphicsAPI == EGraphicsAPI::Vulkan;
+    // Wrap the device creation in __try/__except to survive from driver crashes.
+    __try
 #endif
-
-    // Attempt to create the possible backends using a vector of function pointers. Whichever succeeds first will be the chosen API.
-    using RenderInterfaceFunction = std::unique_ptr<RenderInterface>(void);
-    std::vector<RenderInterfaceFunction *> interfaceFunctions;
-
-#ifdef UNLEASHED_RECOMP_D3D12
-    bool allowVulkanRedirection = true;
-
-    if (graphicsApiRetry)
     {
-        // If we are attempting to create again after a reboot due to a crash, swap the order.
-        g_vulkan = !g_vulkan;
-
-        // Don't allow redirection to Vulkan if we are retrying after a crash, 
-        // so the user can at least boot the game with D3D12 if Vulkan fails to work.
-        allowVulkanRedirection = false;
-    }
-
-    interfaceFunctions.push_back(g_vulkan ? CreateVulkanInterfaceWrapper : CreateD3D12Interface);
-    interfaceFunctions.push_back(g_vulkan ? CreateD3D12Interface : CreateVulkanInterfaceWrapper);
+#if defined(__SWITCH__)
+        g_interface = deko3d_port::CreateInterface(GetUserPath());
 #else
-    interfaceFunctions.push_back(CreateVulkanInterfaceWrapper);
+        g_interface = CreateD3D12Interface();
 #endif
-
-    for (size_t i = 0; i < interfaceFunctions.size(); i++)
-    {
-        RenderInterfaceFunction* interfaceFunction = interfaceFunctions[i];
-
-#ifdef UNLEASHED_RECOMP_D3D12
-        // Wrap the device creation in __try/__except to survive from driver crashes.
-        __try
-#endif
-        {
-            g_interface = interfaceFunction();
-            if (g_interface == nullptr)
-            {
-                continue;
-            }
-
+        if (g_interface != nullptr)
             g_device = g_interface->createDevice(Config::GraphicsDevice);
-            if (g_device != nullptr)
-            {
-                const RenderDeviceDescription &deviceDescription = g_device->getDescription();
-                
-#ifdef UNLEASHED_RECOMP_D3D12
-                if (interfaceFunction == CreateD3D12Interface)
-                {
-                    if (allowVulkanRedirection)
-                    {
-                        bool redirectToVulkan = false;
 
-                        if (deviceDescription.vendor == RenderDeviceVendor::AMD)
-                        {
-                            // AMD Drivers before this version have a known issue where MSAA resolve targets will fail to work correctly.
-                            // If no specific graphics API was selected, we silently destroy this one and move to the next option as it'll
-                            // just work incorrectly otherwise and result in visual glitches and 3D rendering not working in general.
-                            constexpr uint64_t MinimumAMDDriverVersion = 0x1F00005DC2005CULL; // 31.0.24002.92
-                            if ((Config::GraphicsAPI == EGraphicsAPI::Auto) && (deviceDescription.driverVersion < MinimumAMDDriverVersion))
-                                redirectToVulkan = true;
-                        }
-                        else if (deviceDescription.vendor == RenderDeviceVendor::INTEL)
-                        {
-                            // Intel drivers on D3D12 are extremely buggy, introducing various graphical glitches.
-                            // We will redirect users to Vulkan until a workaround can be found.
-                            if (Config::GraphicsAPI == EGraphicsAPI::Auto)
-                                redirectToVulkan = true;
-                        }
-
-                        if (redirectToVulkan)
-                        {
-                            g_device.reset();
-                            g_interface.reset();
-
-                            // In case Vulkan fails to initialize, we will try D3D12 again afterwards, 
-                            // just to get the game to boot. This only really happens in very old Intel GPU drivers.
-                            if (!g_vulkan)
-                            {
-                                interfaceFunctions.push_back(CreateD3D12Interface);
-                                allowVulkanRedirection = false;
-                            }
-
-                            continue;
-                        }
-                    }
-
-                    // Hardware resolve seems to be completely bugged on Intel D3D12 drivers.
-                    g_hardwareResolve = (deviceDescription.vendor != RenderDeviceVendor::INTEL);
-                    g_hardwareDepthResolve = (deviceDescription.vendor != RenderDeviceVendor::INTEL);
-                }
-
-                g_vulkan = (interfaceFunction == CreateVulkanInterfaceWrapper);
-#endif
-                // Enable triangle strip workaround if we are on AMD, as there is a bug where
-                // restart indices cause triangles to be culled incorrectly. Converting them to degenerate triangles fixes it.
-                g_triangleStripWorkaround = (deviceDescription.vendor == RenderDeviceVendor::AMD);
-
-                break;
-            }
-        }
-#ifdef UNLEASHED_RECOMP_D3D12
-        __except (EXCEPTION_EXECUTE_HANDLER)
+        if (g_device != nullptr)
         {
-            if (graphicsApiRetry)
-            {
-                // If we were retrying, and this also failed, then we'll show the user neither of the graphics APIs succeeded.
-                return false;
-            }
-            else
-            {
-                // If this is the first crash we ran into, reboot and try the other graphics API.
-                os::process::StartProcess(os::process::GetExecutablePath(), { "--graphics-api-retry" });
-                std::_Exit(0);
-            }
-        }
+            const RenderDeviceDescription &deviceDescription = g_device->getDescription();
+
+#ifdef UNLEASHED_RECOMP_D3D12
+            // Hardware resolve seems to be completely bugged on Intel D3D12 drivers.
+            g_hardwareResolve = (deviceDescription.vendor != RenderDeviceVendor::INTEL);
+            g_hardwareDepthResolve = (deviceDescription.vendor != RenderDeviceVendor::INTEL);
 #endif
+            // Enable triangle strip workaround if we are on AMD, as there is a bug where
+            // restart indices cause triangles to be culled incorrectly. Converting them to degenerate triangles fixes it.
+            g_triangleStripWorkaround = (deviceDescription.vendor == RenderDeviceVendor::AMD);
+        }
     }
+#ifdef UNLEASHED_RECOMP_D3D12
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
+#endif
 
     if (g_device == nullptr)
     {
         return false;
     }
-
-#ifdef UNLEASHED_RECOMP_D3D12
-    if (graphicsApiRetry)
-    {
-        // If we managed to create a device after retrying it in a reboot, remember the one we picked.
-        Config::GraphicsAPI = g_vulkan ? EGraphicsAPI::Vulkan : EGraphicsAPI::D3D12;
-    }
-#endif
 
     g_capabilities = g_device->getCapabilities();
 
@@ -4028,13 +5239,27 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
 #if defined(__SWITCH__)
     os::switch_stall_watch::SetStateReporter(ReportRendererState);
 
+    g_sceneScale = deko3d_port::scene_scale::Effective(Config::SwitchSceneScale);
     g_drawProfilerEnabled = Config::SwitchGpuDrawProfiler;
-    g_passProfilerEnabled = Config::SwitchGpuPassProfiler || g_drawProfilerEnabled;
+    // The slow-frame report (round 13) needs the pass timestamps: it turns the pass profiler on by itself.
+    g_gpuSlowFrameMs = double(std::max<int32_t>(0, Config::SwitchGpuSlowFrameMs));
+    g_passProfilerEnabled = Config::SwitchGpuPassProfiler || g_drawProfilerEnabled || g_gpuSlowFrameMs > 0.0;
     if (g_passProfilerEnabled)
     {
+        std::istringstream phases(Config::SwitchDeko3DGpuPhases);
+        for (std::string phase; phases >> phase;)
+            g_gpuPhases.push_back(phase);
+        g_gpuPhaseChange = !g_gpuPhases.empty();
+
         for (auto& frame : g_passProfilerFrames)
         {
             frame.queries = g_device->createQueryPool(PASS_PROFILER_MAX_PASSES + 1);
+            if (Config::SwitchGpuPixelCounters)
+            {
+                frame.pixelQueries = g_device->createQueryPool((PASS_PROFILER_MAX_PASSES + 1) * PIXEL_COUNTERS);
+                if (g_drawProfilerEnabled)
+                    frame.drawPixelQueries = g_device->createQueryPool(DRAW_PROFILER_POOL_SIZE * DRAW_PROFILER_MAX_POOLS * PIXEL_COUNTERS);
+            }
 
             if (g_drawProfilerEnabled)
             {
@@ -4054,42 +5279,15 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
     g_copyCommandList = g_copyQueue->createCommandList();
     g_copyCommandFence = g_device->createCommandFence();
 
-    uint32_t bufferCount = 2;
-
-    switch (Config::TripleBuffering)
-    {
-    case ETripleBuffering::Auto:
-        if (g_vulkan)
-        {
-            // Defaulting to 3 is fine if presentWait as supported, as the maximum frame latency allowed is only 1.
-            bufferCount = g_device->getCapabilities().presentWait ? 3 : 2;
-        }
-        else
-        {
-            // Defaulting to 3 is fine on D3D12 thanks to flip discard model.
-            bufferCount = 3;
-        }
-
-        break;
-    case ETripleBuffering::On:
-        bufferCount = 3;
-        break;
-    case ETripleBuffering::Off:
-        bufferCount = 2;
-        break;
-    }
+    // Auto is three as well: with two, a frame that is a little late waits for a whole further refresh, and the game's
+    // tick (with the sound engine locked to it) drops to half.
+    const uint32_t bufferCount = Config::TripleBuffering == ETripleBuffering::Off ? 2 : 3;
 
 #if defined(__SWITCH__)
-    // presentWait is compiled out on the VI/NVK path, so Auto resolves to
-    // double buffering — under Mesa 26.1.1's WSI the acquire then blocks an
-    // extra vblank and the game tick halves (the frame-synced sound engine
-    // audibly stutters at exactly half rate). Triple buffer unless the user
-    // explicitly opted out.
-    if (Config::TripleBuffering == ETripleBuffering::Auto)
-        bufferCount = 3;
-#endif
-
+    g_swapChain = g_queue->createSwapChain(RenderSwapChainDesc(GameWindow::s_renderWindow, BACKBUFFER_FORMAT, bufferCount, false, Config::MaxFrameLatency));
+#else
     g_swapChain = g_queue->createSwapChain(GameWindow::s_renderWindow, bufferCount, BACKBUFFER_FORMAT, Config::MaxFrameLatency);
+#endif
     g_swapChain->setVsyncEnabled(Config::VSync);
     g_swapChainValid = !g_swapChain->needsResize();
 
@@ -4188,23 +5386,22 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
 
 #if defined(__SWITCH__) && defined(SPEC_CONSTANT_TEXTURE_SIZE)
     g_textureSizeSpecBits = 0;
-    if (g_vulkan && Config::SwitchTextureSizeConstants)
+    if (Config::SwitchTextureSizeConstants)
         g_textureSizeSpecBits |= SPEC_CONSTANT_TEXTURE_SIZE;
-    if (g_vulkan && Config::SwitchVerifyTextureSizes)
+    if (Config::SwitchVerifyTextureSizes)
         g_textureSizeSpecBits |= SPEC_CONSTANT_TEXTURE_SIZE_VERIFY;
 #endif
 
 #ifdef UNLEASHED_RECOMP_SHADER_SPECIALIZATION
     g_shadowGatherSpecBits = 0;
-    if (g_vulkan && (Config::SwitchShadowGather || Config::SwitchVerifyShadowGather))
+    if (Config::SwitchShadowGather || Config::SwitchVerifyShadowGather)
         g_shadowGatherSpecBits |= SPEC_CONSTANT_SHADOW_GATHER;
-    if (g_vulkan && Config::SwitchVerifyShadowGather)
+    if (Config::SwitchVerifyShadowGather)
         g_shadowGatherSpecBits |= SPEC_CONSTANT_SHADOW_GATHER_VERIFY;
 
-    g_relativeFromMemory = g_vulkan && Config::SwitchIndexedConstantsFromMemory;
-    g_bonesSpecialization = g_vulkan && Config::SwitchBonesSpecialization;
-    g_trimPixelOutputs = g_vulkan && Config::SwitchTrimPixelOutputs;
-    g_trimVertexOutputs = g_vulkan && Config::SwitchTrimVertexOutputs;
+    g_bonesSpecialization = Config::SwitchBonesSpecialization;
+    g_trimPixelOutputs = Config::SwitchTrimPixelOutputs;
+    g_trimVertexOutputs = Config::SwitchTrimVertexOutputs;
 #endif
 #if defined(__SWITCH__)
     g_streamingBuffers = Config::SwitchStreamingBuffers;
@@ -4212,12 +5409,13 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
     g_resolveHandOver = Config::SwitchResolveHandOver;
     g_keepResolvesPending = Config::SwitchKeepResolvesPending;
     g_skipUnusedPixelConstants = Config::SwitchSkipUnusedPixelConstants;
-    g_coverageHandOver = g_vulkan && Config::SwitchCoverageHandOver;
+    g_coverageHandOver = Config::SwitchCoverageHandOver;
     g_trimConstantUploads = Config::SwitchTrimConstantUploads;
-    g_alphaTestEarlyOutBit = (g_vulkan && Config::SwitchAlphaTestEarlyOut) ? SPEC_CONSTANT_ALPHA_TEST_EARLY_OUT : 0;
+    g_alphaTestEarlyOutBit = (Config::SwitchAlphaTestEarlyOut) ? SPEC_CONSTANT_ALPHA_TEST_EARLY_OUT : 0;
     g_sparseConstantCopies = Config::SwitchSparseConstantCopies;
     g_batchSeveralDraws = Config::SwitchBatchSeveralDraws;
-    g_shadowGatherSpecialization = g_vulkan && Config::SwitchShadowGatherSpecialization;
+    g_shadowGatherSpecialization = Config::SwitchShadowGatherSpecialization;
+    g_darkLights = g_deko3d && Config::SwitchDeko3DDarkLights;
     g_eagerSampleTransitions = Config::SwitchEagerSampleTransitions;
     g_singleCopyTriangle = Config::SwitchSingleCopyTriangle;
     g_exactCoverage = g_coverageHandOver && Config::SwitchExactCoverage;
@@ -4226,18 +5424,26 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
     g_skipRestoreDraws = Config::SwitchSkipRestoreDraws;
     g_frameLogEnabled = Config::SwitchFrameLog;
     // Never with the gather verification: its point fetches must not move into the early-out branch.
-    g_alphaTestSinkBit = (g_vulkan && Config::SwitchAlphaTestSink && !Config::SwitchVerifyShadowGather) ? SPEC_CONSTANT_ALPHA_TEST_SINK : 0;
+    g_alphaTestSinkBit = (Config::SwitchAlphaTestSink && !Config::SwitchVerifyShadowGather) ? SPEC_CONSTANT_ALPHA_TEST_SINK : 0;
     g_alphaTestQuadSinkBit = (g_alphaTestSinkBit != 0 && Config::SwitchAlphaTestQuadSink) ? SPEC_CONSTANT_ALPHA_TEST_QUAD_SINK : 0;
-    g_skipTransparentPixels = g_vulkan && Config::SwitchSkipTransparentPixels;
+    g_skipTransparentPixels = Config::SwitchSkipTransparentPixels;
     g_skipRedundantRenderStates = Config::SwitchSkipRedundantRenderStates;
     g_skipRedundantSamplerStates = Config::SwitchSkipRedundantSamplerStates;
     g_pipelineLookupCache = Config::SwitchPipelineLookupCache;
     g_samplerCache = Config::SwitchSamplerCache;
     g_skipDeadCopies = Config::SwitchSkipDeadCopies;
+    g_submitTimeCopies = Config::SwitchSubmitTimeCopies;
+    g_sampledSlotResolves = Config::SwitchSampledSlotResolves;
+    g_readOnlyDepthSampling = Config::SwitchReadOnlyDepthSampling;
+    g_depthRestoreAlias = Config::SwitchDepthRestoreAlias;
     g_presentOnRenderThread = Config::SwitchPresentOnRenderThread;
+    g_presentWithoutRecordWait = g_presentOnRenderThread && Config::SwitchPresentWithoutRecordWait;
+    g_presentTailWaitFix = Config::SwitchPresentTailWaitFix;
+    g_perResourceLockWait = Config::SwitchPerResourceLockWait;
     g_carryClears = g_skipOverwrittenClears && Config::SwitchCarryClears;
     g_deferDepthClears = Config::SwitchSkipOverwrittenDepthClears;
     g_eagerDepthTransitions = Config::SwitchEagerDepthTransitions;
+    SceneReadConfig();
     g_hostThreadCoresReady.store(true, std::memory_order_release);
 #endif
 #ifdef UNLEASHED_RECOMP_SHADER_SPECIALIZATION
@@ -4245,15 +5451,17 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
 #endif
 
 #ifdef UNLEASHED_RECOMP_CONSTANTS_UBO
-    g_constantsUbo = g_vulkan && Config::SwitchConstantsUBO;
-    g_constantsUboSpecBit = g_constantsUbo ? SPEC_CONSTANT_CONSTANTS_UBO : 0;
+    g_copyKeepsVertexConstants = Config::SwitchCopyKeepsVertexConstants;
+    fprintf(stderr, "Switch round 15 GPU: resolve copies decided at submit %s, copies keep the vertex constants %s, "
+        "lazy depth resolves by sampled slots %s, read-only depth sampling %s, depth restores aliased %s\n",
+        g_submitTimeCopies ? "on" : "off", g_copyKeepsVertexConstants ? "on" : "off",
+        g_sampledSlotResolves ? "on" : "off", g_readOnlyDepthSampling ? "on" : "off", g_depthRestoreAlias ? "on" : "off");
 
 #if defined(__SWITCH__)
     // One line per run saying which renderer changes were active, for comparing runs.
-    fprintf(stderr, "Switch renderer: constants in uniform buffers %s, texture sizes from constants %s%s, "
-        "depth-only draws without pixel shader %s, precise barriers %s, pipeline cache %s, batched render commands %s, "
+    fprintf(stderr, "Switch renderer: deko3d; texture sizes from constants %s%s, "
+        "depth-only draws without pixel shader %s, shader cache %s, batched render commands %s, "
         "unread vertex outputs trimmed %s\n",
-        g_constantsUbo ? "on" : "off",
 #if defined(SPEC_CONSTANT_TEXTURE_SIZE)
         (g_textureSizeSpecBits & SPEC_CONSTANT_TEXTURE_SIZE) ? "on" : "off",
         (g_textureSizeSpecBits & SPEC_CONSTANT_TEXTURE_SIZE_VERIFY) ? " (verify mode)" : "",
@@ -4261,18 +5469,16 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
         "n/a", "",
 #endif
         Config::SwitchDepthOnlyWithoutPixelShader ? "on" : "off",
-        Config::SwitchPreciseBarriers ? "on" : "off",
         Config::SwitchPipelineCache ? "on" : "off",
         Config::SwitchBatchRenderCommands ? "on" : "off",
 #ifdef UNLEASHED_RECOMP_SHADER_SPECIALIZATION
         g_trimVertexOutputs ? "on" : "off");
 
     fprintf(stderr, "Switch shaders: shadow filters as gathers %s%s, skinning specialized per pipeline %s, "
-        "indexed constants from memory %s, unused colour channels trimmed %s, streaming vertex/index buffers %s\n",
+        "unused colour channels trimmed %s, streaming vertex/index buffers %s\n",
         (g_shadowGatherSpecBits & SPEC_CONSTANT_SHADOW_GATHER) ? "on" : "off",
         (g_shadowGatherSpecBits & SPEC_CONSTANT_SHADOW_GATHER_VERIFY) ? " (verify mode)" : "",
         g_bonesSpecialization ? "on" : "off",
-        g_relativeFromMemory ? "on" : "off",
         g_trimPixelOutputs ? "on" : "off",
         g_streamingBuffers ? "on" : "off");
 
@@ -4326,66 +5532,50 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
         "render thread priority 0x%X, guest spin locks spin before sleeping %s\n",
         g_presentOnRenderThread ? "on" : "off", g_idleRenderThreadBatches ? "on" : "off",
         uint32_t(Config::SwitchRenderThreadPriority), Config::SwitchGuestSpinBeforeSleep ? "on" : "off");
+    fprintf(stderr, "Switch round 11 CPU: present without the record wait %s; native message dispatch %s%s, exact type "
+        "comparisons %s; native map find %s, quaternion decoder %s, bone palette %s, layer mask test %s%s; mixer reverb %s, "
+        "mix kernels %s, voice kernels %s%s; fast LZX %s, shader cache saved after compiles %s, native "
+        "find file %s, native file sizes %s (code generation: see the build id)\n",
+        g_presentWithoutRecordWait ? "on" : "off", Config::SwitchNativeMessageDispatch ? "on" : "off",
+        Config::SwitchVerifyMessageDispatch ? " (verified)" : "", Config::SwitchExactTypeInfoSet ? "on" : "off",
+        Config::SwitchNativeMapFind ? "on" : "off", Config::SwitchNativeQuatDecode ? "on" : "off",
+        Config::SwitchNativeBonePalette ? "on" : "off", Config::SwitchNativeLayerMaskTest ? "on" : "off",
+        Config::SwitchVerifyNativeHotFunctions ? " (verified)" : "", Config::SwitchNativeReverb ? "on" : "off",
+        Config::SwitchNativeMixKernels ? "on" : "off", Config::SwitchNativeVoiceKernels ? "on" : "off",
+        Config::SwitchVerifyNativeAudio ? " (verified)" : "", Config::SwitchFastNativeDecompress ? "on" : "off",
+        Config::SwitchPipelineCacheSaveAfterCompiles ? "on" : "off",
+        Config::SwitchNativeFindFile ? "on" : "off", Config::SwitchNativeFileHandles ? "on" : "off");
+    fprintf(stderr, "Switch round 14 CPU: targeted dispatcher wakeups %s, semaphore releases wake one %s, UI modifier "
+        "index %s (code generation: see the build id)\n",
+        Config::SwitchTargetedDispatcherWakeups ? "on" : "off", Config::SwitchSemaphoreWakeOne ? "on" : "off",
+        Config::SwitchModifierIndex ? "on" : "off");
 #else
         "n/a");
 #endif
 #endif
 
-    if (g_constantsUbo)
-    {
-        g_constantsUboSetBuilder.begin();
-        g_constantsUboSetBuilder.addConstantBufferDynamic(0);
-        g_constantsUboSetBuilder.addConstantBufferDynamic(1);
-        g_constantsUboSetBuilder.addConstantBufferDynamic(2);
-        g_constantsUboSetBuilder.end();
+    g_constantsUboSetBuilder.begin();
+    g_constantsUboSetBuilder.addConstantBufferDynamic(0);
+    g_constantsUboSetBuilder.addConstantBufferDynamic(1);
+    g_constantsUboSetBuilder.addConstantBufferDynamic(2);
+    g_constantsUboSetBuilder.end();
 
-        // Set 4, after the three texture sets and the sampler set.
-        pipelineLayoutBuilder.addDescriptorSet(g_constantsUboSetBuilder);
-    }
+    // Set 4, after the three texture sets and the sampler set.
+    pipelineLayoutBuilder.addDescriptorSet(g_constantsUboSetBuilder);
 #endif
 
-    if (g_vulkan)
-    {
-        pipelineLayoutBuilder.addPushConstant(0, 4, 24, RenderShaderStageFlag::VERTEX | RenderShaderStageFlag::PIXEL);
-    }
-    else
-    {
-        pipelineLayoutBuilder.addRootDescriptor(0, 4, RenderRootDescriptorType::CONSTANT_BUFFER);
-        pipelineLayoutBuilder.addRootDescriptor(1, 4, RenderRootDescriptorType::CONSTANT_BUFFER);
-        pipelineLayoutBuilder.addRootDescriptor(2, 4, RenderRootDescriptorType::CONSTANT_BUFFER);
-        pipelineLayoutBuilder.addPushConstant(3, 4, 4, RenderShaderStageFlag::PIXEL); // For copy/resolve shaders.
-    }
+#if defined(__SWITCH__)
+    // [deko3d] 32 bytes: the gamma pass's constants are pushed themselves (gamma_correction_ps.hlsl).
+    pipelineLayoutBuilder.addPushConstant(0, 4, 32, RenderShaderStageFlag::VERTEX | RenderShaderStageFlag::PIXEL);
+#else
+    pipelineLayoutBuilder.addRootDescriptor(0, 4, RenderRootDescriptorType::CONSTANT_BUFFER);
+    pipelineLayoutBuilder.addRootDescriptor(1, 4, RenderRootDescriptorType::CONSTANT_BUFFER);
+    pipelineLayoutBuilder.addRootDescriptor(2, 4, RenderRootDescriptorType::CONSTANT_BUFFER);
+    pipelineLayoutBuilder.addPushConstant(3, 4, 4, RenderShaderStageFlag::PIXEL); // For copy/resolve shaders.
+#endif
     pipelineLayoutBuilder.end();
     
     g_pipelineLayout = pipelineLayoutBuilder.create(g_device.get());
-
-#if defined(__SWITCH__)
-    {
-        // Same configuration nfsmw-nx ships: set 4 by differences, whole-command emission, cbufs
-        // without repeated work, dynamic state by dirty groups and pipeline prefetch; the fast set 4
-        // path (improvement 3) is not used there, so it is explicitly left off here too. Each path
-        // compares its result with the original one on sampled draws and turns itself off on a
-        // difference. They take effect from the next command buffer.
-        const int32_t enable = Config::SwitchNvkFastPaths ? 1 : 0;
-        NvkSwitchSet4Header* set4 = &nvk_switch_set4;
-        NvkSwitchDraw* draw = &nvk_switch_dibujo;
-
-        if (set4 != nullptr && set4->version == 1)
-            __atomic_store_n(&set4->requested, enable, __ATOMIC_RELAXED);
-
-        if (draw != nullptr && draw->version == 1)
-        {
-            const int32_t requested[5] = { enable, enable, enable, 0, enable };
-            for (size_t i = 0; i < 5; i++)
-                __atomic_store_n(&draw->improvements[i].requested, requested[i], __ATOMIC_RELAXED);
-        }
-
-        fprintf(stderr, "NVK fast paths: %s (set 4 contract %s, draw contract %s).\n",
-            enable ? "requested" : "off",
-            (set4 != nullptr && set4->version == 1) ? "found" : "absent",
-            (draw != nullptr && draw->version == 1) ? "found" : "absent");
-    }
-#endif
 
     g_copyShader = CREATE_SHADER(copy_vs);
     g_copyColorShader = CREATE_SHADER(copy_color_ps);
@@ -4400,6 +5590,27 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
     desc.depthWriteEnabled = true;
     desc.depthTargetFormat = RenderFormat::D32_FLOAT;
     g_copyDepthPipeline = g_device->createGraphicsPipeline(desc);
+
+#if defined(__SWITCH__)
+    // (Also SwitchDepthRestoreAlias's copies, decided at submit the same way.)
+    if (g_submitTimeCopies || g_depthRestoreAlias)
+    {
+        g_copyConditionalShader = CREATE_SHADER(copy_conditional_vs);
+        desc.vertexShader = g_copyConditionalShader.get();
+        g_conditionalCopyDepthPipeline = g_device->createGraphicsPipeline(desc);
+
+        for (uint32_t i = 0; i < NUM_FRAMES; i++)
+        {
+            g_conditionalCopyBuffers[i] = g_device->createBuffer(RenderBufferDesc::UploadBuffer(CONDITIONAL_COPY_SLOTS * sizeof(uint32_t),
+                RenderBufferFlag::CONSTANT));
+            g_conditionalCopyWords[i] = reinterpret_cast<uint32_t*>(g_conditionalCopyBuffers[i]->map());
+            g_conditionalCopyAddresses[i] = g_conditionalCopyBuffers[i]->getDeviceAddress();
+            std::fill_n(g_conditionalCopyWords[i], CONDITIONAL_COPY_SLOTS, 1u);
+        }
+
+        g_conditionalCopies.reserve(CONDITIONAL_COPY_SLOTS);
+    }
+#endif
 
     g_resolveMsaaColorShaders[0] = CREATE_SHADER(resolve_msaa_color_2x);
     g_resolveMsaaColorShaders[1] = CREATE_SHADER(resolve_msaa_color_4x);
@@ -4439,21 +5650,18 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
     g_gaussianBlurShaders[GAUSSIAN_BLUR_5X5]->shader = CREATE_SHADER(gaussian_blur_5x5);
     g_gaussianBlurShaders[GAUSSIAN_BLUR_7X7]->shader = CREATE_SHADER(gaussian_blur_7x7);
     g_gaussianBlurShaders[GAUSSIAN_BLUR_9X9]->shader = CREATE_SHADER(gaussian_blur_9x9);
-    MARK_CONSTANTS_THROUGH_UBO(g_gaussianBlurShaders[GAUSSIAN_BLUR_3X3], gaussian_blur_3x3);
-    MARK_CONSTANTS_THROUGH_UBO(g_gaussianBlurShaders[GAUSSIAN_BLUR_5X5], gaussian_blur_5x5);
-    MARK_CONSTANTS_THROUGH_UBO(g_gaussianBlurShaders[GAUSSIAN_BLUR_7X7], gaussian_blur_7x7);
-    MARK_CONSTANTS_THROUGH_UBO(g_gaussianBlurShaders[GAUSSIAN_BLUR_9X9], gaussian_blur_9x9);
     for (auto& shader : g_gaussianBlurShaders)
         shader->neverDiscards = true;
 
     g_csdFilterShader = std::make_unique<GuestShader>(ResourceType::PixelShader);
     g_csdFilterShader->shader = CREATE_SHADER(csd_filter_ps);
-    MARK_CONSTANTS_THROUGH_UBO(g_csdFilterShader, csd_filter_ps);
 
     g_enhancedMotionBlurShader = std::make_unique<GuestShader>(ResourceType::PixelShader);
     g_enhancedMotionBlurShader->shader = CREATE_SHADER(enhanced_motion_blur_ps);
-    MARK_CONSTANTS_THROUGH_UBO(g_enhancedMotionBlurShader, enhanced_motion_blur_ps);
     g_enhancedMotionBlurShader->neverDiscards = true;
+#if defined(__SWITCH__)
+    CreatePostShaders();
+#endif
 
     CreateImGuiBackend();
 
@@ -4467,6 +5675,9 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
     desc.renderTargetBlend[0] = RenderBlendDesc::Copy();
     desc.renderTargetCount = 1;
     g_gammaCorrectionPipeline = g_device->createGraphicsPipeline(desc);
+#if defined(__SWITCH__)
+    plume::Deko3DSetTestVertexShader(g_gammaCorrectionPipeline.get()); // The phase smallvs (copy_vs: no input, the vertex's number alone).
+#endif
 
     // NOTE: We initially allocate this on host memory to make the installer work, even if the 4 GB memory allocation fails.
     g_backBufferHolder = std::make_unique<GuestSurface>(ResourceType::RenderTarget);
@@ -4574,6 +5785,10 @@ static void ForgetPendingResolves(GuestResource* resource);
 
 static void DestructResource(GuestResource* resource) 
 {
+#if defined(__SWITCH__)
+    if (resource->type == ResourceType::VertexBuffer || resource->type == ResourceType::IndexBuffer || resource->type == ResourceType::VertexDeclaration)
+        unseen_walk::NewEpoch();
+#endif
     RenderCommand cmd;
     cmd.type = RenderCommandType::DestructResource;
     cmd.destructResource.resource = resource;
@@ -4584,7 +5799,19 @@ static void ProcDestructResource(const RenderCommand& cmd)
 {
     const auto& args = cmd.destructResource;
 #if defined(__SWITCH__)
+    // SwitchDepthRestoreAlias: the target goes (nothing to copy), or the source (the target gets its copy first).
+    if (args.resource == static_cast<const GuestResource*>(g_depthAlias.target))
+        g_depthAlias = {};
+    else if (args.resource == static_cast<const GuestResource*>(g_depthAlias.source))
+        MaterializeDepthAlias(true);
+
+    SceneForgetSurface(args.resource);
+    HeldDrawsBeforeDestruct(args.resource);
     ForgetPendingResolves(args.resource);
+    if (args.resource->type == ResourceType::Texture || args.resource->type == ResourceType::VolumeTexture)
+        NoteConditionalCopyRewrite(reinterpret_cast<const GuestTexture*>(args.resource));
+    if (args.resource->type == ResourceType::RenderTarget || args.resource->type == ResourceType::DepthStencil)
+        NoteConditionalSurfaceRewrite(reinterpret_cast<const GuestSurface*>(args.resource));
 #endif
     g_tempResources[g_frame].push_back(args.resource);
 }
@@ -4598,25 +5825,77 @@ static uint32_t ComputeTexturePitch(GuestTexture* texture)
 // SwitchPresentOnRenderThread: before the D3D thread writes a buffer's or texture's memory again (a lock), the
 // render thread has finished presenting the previous frame and processes this frame's commands as they come,
 // as without it: an earlier unlock of the same memory is copied from it before the new contents can land.
-static void WaitForPresentTail()
+// anyThread: Present's own wait. A loading screen is presented by a thread of its own that never takes the D3D thread's
+// place (sub_824ECA00 is only called where loading ends), so it must not be let through without waiting: it would reuse
+// the copies and the ImGui draw data of a frame the render thread still reads.
+static void WaitForPresentTail(bool fromLock = true, bool anyThread = false)
 {
     const uint32_t sent = g_presentTailsSent.load(std::memory_order_acquire);
     uint32_t done = g_presentTailsDone.load(std::memory_order_acquire);
-    if (done == sent || !IsPresentThread())
+    // "At least as far as", not "equal": while another thread presents (a loading screen's), more frames may be finished
+    // before this one looks again, and the two would never be equal then.
+    const auto reached = [sent](uint32_t count) { return g_presentTailWaitFix ? int32_t(sent - count) <= 0 : count == sent; };
+    if (reached(done) || (!(anyThread && g_presentTailWaitFix) && !IsPresentThread()))
         return;
 
-    while (done != sent)
+    const auto start = std::chrono::steady_clock::now();
+    while (!reached(done))
     {
         g_presentTailsDone.wait(done, std::memory_order_acquire);
         done = g_presentTailsDone.load(std::memory_order_acquire);
     }
+
+    // SwitchPresentWithoutRecordWait moves Present's wait for the render thread here when a lock comes early.
+    if (fromLock)
+    {
+        g_presentTailLockWaitNanoseconds.fetch_add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - start).count()), std::memory_order_relaxed);
+    }
+}
+
+// [Switch] Round 13, SwitchPerResourceLockWait. What a lock must not overtake is the render thread's copy of an earlier
+// frame's unlock of the same buffer or texture (it reads mappedMemory when it gets to the command). Each object counts
+// its unlocks sent and not copied yet and remembers the Present count of its last one, and a lock waits only for its
+// own, and only when that last unlock was sent before the latest Present: no longer for the whole tail of the previous
+// Present (every other object's unlocks and the frame's draws). As before, a lock never waits for the frame being
+// recorded, and only the D3D thread waits. The waiter count lets the render thread skip the wake-up when nobody waits;
+// both sides use sequentially consistent operations, so a waiter that saw a pending unlock is woken (the decrement
+// either comes before its look, or sees the waiter).
+static std::atomic<uint32_t> g_unlockWaiters{ 0 };
+
+static void WaitForPendingUnlocks(std::atomic<uint32_t>& pending, uint32_t unlockSerial)
+{
+    if (!IsPresentThread() || unlockSerial == g_presentTailsSent.load(std::memory_order_relaxed))
+        return;
+
+    uint32_t value = pending.load(std::memory_order_seq_cst);
+    if (value == 0)
+        return;
+
+    const auto start = std::chrono::steady_clock::now();
+    g_unlockWaiters.fetch_add(1, std::memory_order_seq_cst);
+    while ((value = pending.load(std::memory_order_seq_cst)) != 0)
+        pending.wait(value, std::memory_order_seq_cst);
+    g_unlockWaiters.fetch_sub(1, std::memory_order_seq_cst);
+
+    g_presentTailLockWaitNanoseconds.fetch_add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now() - start).count()), std::memory_order_relaxed);
+}
+
+static void FinishPendingUnlock(std::atomic<uint32_t>& pending)
+{
+    if (pending.fetch_sub(1, std::memory_order_seq_cst) == 1 && g_unlockWaiters.load(std::memory_order_seq_cst) != 0)
+        pending.notify_all();
 }
 #endif
 
 static void LockTextureRect(GuestTexture* texture, uint32_t, GuestLockedRect* lockedRect)
 {
 #if defined(__SWITCH__)
-    WaitForPresentTail();
+    if (g_perResourceLockWait)
+        WaitForPendingUnlocks(texture->pendingUnlocks.value, texture->unlockSerial);
+    else
+        WaitForPresentTail();
 #endif
     uint32_t pitch = ComputeTexturePitch(texture);
     uint32_t slicePitch = pitch * texture->height;
@@ -4635,6 +5914,10 @@ static void UnlockTextureRect(GuestTexture* texture)
     RenderCommand cmd;
     cmd.type = RenderCommandType::UnlockTextureRect;
     cmd.unlockTextureRect.texture = texture;
+#if defined(__SWITCH__)
+    texture->pendingUnlocks.value.fetch_add(1, std::memory_order_seq_cst);
+    texture->unlockSerial = g_presentTailsSent.load(std::memory_order_relaxed);
+#endif
     EnqueueRenderCommand(cmd, true);
 }
 
@@ -4644,6 +5927,8 @@ static void ProcUnlockTextureRect(const RenderCommand& cmd)
 
 #if defined(__SWITCH__)
     g_profilerTextureUpdates++;
+    HeldDrawsBeforeUpdate(args.texture);
+    NoteConditionalCopyRead(args.texture);
 
     // A copy kept pending over a Present (SwitchKeepResolvesPending) was made before this update.
     if (args.texture->sourceSurface != nullptr && args.texture->pendingCarried)
@@ -4658,6 +5943,9 @@ static void ProcUnlockTextureRect(const RenderCommand& cmd)
 
     auto allocation = g_uploadAllocators[g_frame].allocate(slicePitch, PLACEMENT_ALIGNMENT);
     memcpy(allocation.memory, args.texture->mappedMemory, slicePitch);
+#if defined(__SWITCH__)
+    FinishPendingUnlock(args.texture->pendingUnlocks.value);
+#endif
 
     g_commandLists[g_frame]->copyTextureRegion(
         RenderTextureCopyLocation::Subresource(args.texture->texture, 0),
@@ -4667,9 +5955,16 @@ static void ProcUnlockTextureRect(const RenderCommand& cmd)
 static void* LockBuffer(GuestBuffer* buffer, uint32_t flags)
 {
 #if defined(__SWITCH__)
-    WaitForPresentTail();
+    if (g_perResourceLockWait)
+        WaitForPendingUnlocks(buffer->pendingUnlocks.value, buffer->unlockSerial);
+    else
+        WaitForPresentTail();
 #endif
     buffer->lockedReadOnly = (flags & 0x10) != 0;
+#if defined(__SWITCH__)
+    if (!buffer->lockedReadOnly && buffer->writeLocks.value.fetch_add(1, std::memory_order_seq_cst) == 1)
+        unseen_walk::NewEpoch(); // (Written once, it was settled: LeanBufferSettled.)
+#endif
 
     if (buffer->mappedMemory == nullptr)
         buffer->mappedMemory = g_userHeap.AllocPhysical(buffer->dataSize, 0x10);
@@ -4821,7 +6116,7 @@ static void UnlockBuffer(GuestBuffer* buffer, bool useCopyQueue)
     else if (!useCopyQueue && buffer->dataSize <= UploadBuffer::SIZE)
     {
         // Staging through the per-frame upload ring instead of creating (and destroying at the
-        // end of the frame) a VkBuffer plus a VMA allocation for every unlock.
+        // end of the frame) a buffer for every unlock.
         auto allocation = g_uploadAllocators[g_frame].allocate(buffer->dataSize, 0x10);
         copyBuffer(reinterpret_cast<T*>(allocation.memory));
 
@@ -4833,6 +6128,7 @@ static void UnlockBuffer(GuestBuffer* buffer, bool useCopyQueue)
         {
             g_profilerCopiedBuffers++;
 
+            PrepassClose(PREPASS_CLOSE_BUFFER);
             auto& commandList = g_commandLists[g_frame];
 
             commandList->barriers(RenderBarrierStage::COPY, RenderBufferBarrier(buffer->buffer.get(), RenderBufferAccess::WRITE));
@@ -4856,6 +6152,9 @@ static void UnlockBuffer(GuestBuffer* buffer, bool useCopyQueue)
         }
         else
         {
+#if defined(__SWITCH__)
+            PrepassClose(PREPASS_CLOSE_BUFFER);
+#endif
             auto& commandList = g_commandLists[g_frame];
 
             commandList->barriers(RenderBarrierStage::COPY, RenderBufferBarrier(buffer->buffer.get(), RenderBufferAccess::WRITE));
@@ -4879,6 +6178,10 @@ static void UnlockBuffer(GuestBuffer* buffer)
             RenderCommand cmd;
             cmd.type = (sizeof(T) == 2) ? RenderCommandType::UnlockBuffer16 : RenderCommandType::UnlockBuffer32;
             cmd.unlockBuffer.buffer = buffer;
+#if defined(__SWITCH__)
+            buffer->pendingUnlocks.value.fetch_add(1, std::memory_order_seq_cst);
+            buffer->unlockSerial = g_presentTailsSent.load(std::memory_order_relaxed);
+#endif
             EnqueueRenderCommand(cmd, true);
         }
         else
@@ -4891,11 +6194,17 @@ static void UnlockBuffer(GuestBuffer* buffer)
 static void ProcUnlockBuffer16(const RenderCommand& cmd)
 {
     UnlockBuffer<uint16_t>(cmd.unlockBuffer.buffer, false);
+#if defined(__SWITCH__)
+    FinishPendingUnlock(cmd.unlockBuffer.buffer->pendingUnlocks.value);
+#endif
 }
 
 static void ProcUnlockBuffer32(const RenderCommand& cmd)
 {
     UnlockBuffer<uint32_t>(cmd.unlockBuffer.buffer, false);
+#if defined(__SWITCH__)
+    FinishPendingUnlock(cmd.unlockBuffer.buffer->pendingUnlocks.value);
+#endif
 }
 
 static void UnlockVertexBuffer(GuestBuffer* buffer)
@@ -5069,7 +6378,7 @@ static void DrawProfiler()
         ImGui::Text("Hardware Depth Resolve: %s", g_hardwareDepthResolve ? "Enabled" : "Disabled");
         ImGui::NewLine();
 
-        ImGui::Text("API: %s", g_vulkan ? "Vulkan" : "D3D12");
+        ImGui::Text("API: %s", g_deko3d ? "deko3d" : "D3D12");
         ImGui::Text("Device: %s", g_device->getDescription().name.c_str());
         ImGui::Text("Device Type: %s", DeviceTypeName(g_device->getDescription().type));
         ImGui::Text("VRAM: %.2f MiB", (double)(g_device->getDescription().dedicatedVideoMemory) / (1024.0 * 1024.0));
@@ -5129,6 +6438,11 @@ static void DrawFPS()
     auto drawList = ImGui::GetBackgroundDrawList();
 
     auto fmt = fmt::format("FPS: {:.2f}", fps);
+#if defined(__SWITCH__)
+    // With frame generation: the pictures shown, and the game's own.
+    if (const float shown = renut::gpu::lsfg_status::g_shown_fps.load(std::memory_order_relaxed); shown > 0.0f)
+        fmt = fmt::format("FPS: {:.1f} ({:.1f})", shown, renut::gpu::lsfg_status::g_real_fps.load(std::memory_order_relaxed));
+#endif
     auto font = ImFontAtlasSnapshot::GetFont("FOT-SeuratPro-M.otf");
     auto fontSize = Scale(10);
     auto textSize = font->CalcTextSizeA(fontSize, FLT_MAX, 0, fmt.c_str());
@@ -5222,19 +6536,91 @@ static void DrawImGui()
 
 static void SetFramebuffer(GuestSurface *renderTarget, GuestSurface *depthStencil, bool settingForClear);
 
-static void ProcDrawImGui(const RenderCommand& cmd)
+#if defined(__SWITCH__)
+// After a pass of the port's own among the game's draws: the game's layout and state again (its two tables are still bound).
+static void RestoreStateAfterOwnPass()
 {
-    // Make sure the backbuffer is the current target.
-    AddBarrier(g_backBuffer, RenderTextureLayout::COLOR_WRITE);
-    FlushBarriers();
-    SetFramebuffer(g_backBuffer, nullptr, false);
+    g_commandLists[g_frame]->setGraphicsPipelineLayout(g_pipelineLayout.get());
+#ifdef UNLEASHED_RECOMP_CONSTANTS_UBO
+    g_constantsUboBinding.boundSet = nullptr;
+#endif
+    g_dirtyStates.renderTargetAndDepthStencil = true;
+    g_dirtyStates.viewport = true;
+    g_dirtyStates.pipelineState = true;
+    g_dirtyStates.scissorRect = true;
+    g_dirtyStates.vertexShaderConstants = true;
+    g_dirtyStates.pixelShaderConstants = true;
+    g_dirtyStates.depthBias = true;
+}
 
+static bool FrameDumpDue();
+static void RecordFrameDump(uint32_t which, RenderTexture* texture, uint32_t width, uint32_t height);
+
+// `slot`: the surface's place in the texture table. The surface is a colour target afterwards.
+static void RunCmaa2(GuestSurface* surface, uint32_t slot)
+{
+    // Its textures are made anew for another size: the frames still on the GPU use the old ones.
+    static uint32_t s_width, s_height;
+    if (s_width != surface->width || s_height != surface->height)
+    {
+        WaitForEarlierFrames();
+        s_width = surface->width;
+        s_height = surface->height;
+    }
+
+    AddBarrier(surface, RenderTextureLayout::COLOR_WRITE);
+    FlushBarriers();
+    g_dirtyStates.renderTargetAndDepthStencil = true;
+    SetFramebuffer(surface, nullptr, false);
+
+    // tools/deko3d/cmaa2_check.py holds the one against the other.
+    const bool dump = FrameDumpDue();
+    const auto save = [&](uint32_t which)
+        {
+            RecordFrameDump(which, surface->texture, surface->width, surface->height);
+            g_commandLists[g_frame]->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(surface->texture, RenderTextureLayout::COLOR_WRITE));
+        };
+    if (dump)
+        save(4);
+
+    static uint32_t slots[3];
+    if (slots[0] == 0)
+    {
+        for (auto& slot : slots)
+            slot = g_textureDescriptorAllocator.allocate();
+    }
+
+    // The game's samplers are numbered from 1 up, a few dozen in all: the last two slots are free.
+    const deko3d_port::cmaa2::Tables tables = { g_device.get(), g_imPipelineLayout.get(), g_textureDescriptorSet.get(), g_samplerDescriptorSet.get(),
+        { slots[0], slots[1], slots[2] }, { SAMPLER_DESCRIPTOR_SIZE - 2, SAMPLER_DESCRIPTOR_SIZE - 1 },
+        g_post.steps ? PassProfilerStep : nullptr };
+    const deko3d_port::cmaa2::Picture picture = { surface->texture, g_framebuffer, slot, surface->width, surface->height, surface->format };
+
+    if (deko3d_port::cmaa2::Run(g_commandLists[g_frame].get(), tables, picture, { g_post.cmaa2FewRegisters, g_post.cmaa2Gathered }))
+        RestoreStateAfterOwnPass();
+    g_dirtyStates.renderTargetAndDepthStencil = true;
+    if (dump)
+        save(5);
+}
+#endif
+
+// Into the framebuffer that is bound. `apart` (SwitchLsfgSceneOnly): the back buffer is the picture with the interface.
+static void RecordImGui(bool apart)
+{
     auto& commandList = g_commandLists[g_frame];
-    auto pipeline = g_imPipeline.get();
+    const RenderPipeline* blended = g_imPipeline.get();
+    const RenderPipeline* additive = g_imAdditivePipeline.get();
+#if defined(__SWITCH__)
+    if (apart && !g_sceneOnly.mixed)
+    {
+        blended = g_sceneOnly.imGui.get();
+        additive = g_sceneOnly.imGuiAdditive.get();
+    }
+#endif
+    auto pipeline = blended;
 
 #ifdef UNLEASHED_RECOMP_CONSTANTS_UBO
     g_constantsUboBinding.boundSet = nullptr;
-    InvalidatePushedRootAddresses();
 #endif
 
     commandList->setGraphicsPipelineLayout(g_imPipelineLayout.get());
@@ -5315,7 +6701,7 @@ static void ProcDrawImGui(const RenderCommand& cmd)
                     break;
                 case ImGuiCallback::SetAdditive:
                 {
-                    auto pipelineToSet = callbackData->setAdditive.enabled ? g_imAdditivePipeline.get() : g_imPipeline.get();
+                    auto pipelineToSet = callbackData->setAdditive.enabled ? additive : blended;
                     if (pipeline != pipelineToSet)
                     {
                         commandList->setPipeline(pipelineToSet);
@@ -5346,6 +6732,9 @@ static void ProcDrawImGui(const RenderCommand& cmd)
                     }
 
                     descriptorIndex = texture->descriptorIndex;
+#if defined(__SWITCH__)
+                    setPushConstants(&pushConstants.textureIndex, &descriptorIndex, sizeof(descriptorIndex));
+#endif
 
                     if (texture == g_imFontTexture.get())
                         descriptorIndex |= 0x80000000;
@@ -5366,10 +6755,38 @@ static void ProcDrawImGui(const RenderCommand& cmd)
                     clipRect = drawCmd.ClipRect;
                 }
 
+#if defined(__SWITCH__)
+                if (apart)
+                    SceneOnlyImGuiDraw(*drawList, drawCmd, pushConstants);
+#endif
                 commandList->drawIndexedInstanced(drawCmd.ElemCount, 1, drawCmd.IdxOffset, drawCmd.VtxOffset, 0);
             }
         }
     }
+}
+
+static void ProcDrawImGui(const RenderCommand& cmd)
+{
+#if defined(__SWITCH__)
+    HeldDrawsBeforeOverlay();
+#endif
+    // Make sure the backbuffer is the current target.
+    AddBarrier(g_backBuffer, RenderTextureLayout::COLOR_WRITE);
+    FlushBarriers();
+    SetFramebuffer(g_backBuffer, nullptr, false);
+
+#if defined(__SWITCH__)
+    RecordImGui(g_sceneOnly.apart);
+    if (g_sceneOnly.apart && SceneOnlyImGuiAgain())
+        RecordImGui(false);
+#else
+    RecordImGui(false);
+#endif
+
+#if defined(__SWITCH__)
+    if (g_cmaa2OnWholePicture && g_backBuffer->texture == g_intermediaryBackBufferTexture.get())
+        RunCmaa2(g_backBuffer, g_intermediaryBackBufferTextureDescriptorIndex);
+#endif
 }
 
 // We have to check for this to properly handle the following situation:
@@ -5381,8 +6798,8 @@ static void ProcDrawImGui(const RenderCommand& cmd)
 static bool g_pendingWaitOnSwapChain = true;
 
 #if defined(__SWITCH__)
-// Writes the persistent pipeline cache off the main thread. The save itself returns early when
-// no pipeline was added since the last one. Requested when a loading screen ends and at most
+// Writes the shaders compiled on the console off the main thread. The save itself returns early when
+// no shader was added since the last one. Requested when a loading screen ends and at most
 // once a minute; saving at exit is not an option (closing from HOME kills the process).
 static std::mutex g_pipelineCacheSaveMutex;
 static std::condition_variable g_pipelineCacheSaveCondition;
@@ -5398,8 +6815,8 @@ static void RequestPipelineCacheSave()
     {
         g_pipelineCacheSaveThread = new std::thread([]
             {
-                // Stays at the libnx default (0x3B, time-sliced). Not lower: vkGetPipelineCacheData
-                // holds the cache lock that pipeline creation on the render thread also takes.
+                // Stays at the libnx default (0x3B, time-sliced). Not lower: a save holds the lock of the compiled
+                // shaders that pipeline creation on the render thread also takes.
 
                 while (true)
                 {
@@ -5409,8 +6826,7 @@ static void RequestPipelineCacheSave()
                         g_pipelineCacheSaveRequested = false;
                     }
 
-                    if (g_device->savePipelineCache())
-                        fprintf(stderr, "Pipeline cache saved.\n");
+                    deko3d_port::SaveShaderCache();
                 }
             });
     }
@@ -5430,10 +6846,14 @@ static void UpdatePipelineCacheSaving()
     static bool s_wasLoading = false;
     static auto s_lastRequest = std::chrono::steady_clock::now();
 
+    // Null in the installer, which presents frames before the game is loaded.
+    if (SWA::SGlobals::ms_IsLoading == nullptr)
+        return;
+
     const bool loading = *SWA::SGlobals::ms_IsLoading;
     const auto now = std::chrono::steady_clock::now();
 
-    // During play, a save holds the driver's pipeline cache lock while pipelines may be created on the
+    // During play, a save holds the lock of the compiled shaders while pipelines may be created on the
     // render thread; by default it only happens when a loading screen ends (SwitchPipelineCacheSaveDuringPlay).
     const bool periodic = Config::SwitchPipelineCacheSaveDuringPlay && (now - s_lastRequest) >= 60s;
     if ((s_wasLoading && !loading) || periodic)
@@ -5449,7 +6869,7 @@ static void UpdatePipelineCacheSaving()
 void Video::WaitOnSwapChain()
 {
 #if defined(__SWITCH__)
-    // SwitchPresentOnRenderThread: the swap chain belongs to the render thread (and NVK has no present wait).
+    // SwitchPresentOnRenderThread: the swap chain belongs to the render thread (and there is no present wait).
     if (g_presentOnRenderThread && g_gamePresenting.load(std::memory_order_acquire))
         return;
 #endif
@@ -5483,9 +6903,21 @@ static double FrameTimeLap(std::chrono::steady_clock::time_point& since)
 static std::chrono::steady_clock::time_point g_frameTimeLastPresentEnd;
 #endif
 
+#if defined(__SWITCH__)
+static void SetSceneScale(float key);
+#endif
+
+#if defined(__SWITCH__)
+static void UnseenPresent(); // unseen_walk.inl
+#endif
+
 void Video::Present()
 {
 #if defined(__SWITCH__)
+    g_phaseThreads[0].store(threadGetCurHandle(), std::memory_order_relaxed);
+    g_phasePresents.fetch_add(1, std::memory_order_relaxed);
+    UnseenPresent();
+    os::switch_cpu_profiler::FrameWorkEnd();
     auto frameTimeLap = std::chrono::steady_clock::now();
     double frameTimes[FRAME_TIME_COUNT]{};
     if (g_frameTimeLastPresentEnd.time_since_epoch().count() != 0)
@@ -5497,6 +6929,20 @@ void Video::Present()
 #if defined(__SWITCH__)
     // SwitchPresentOnRenderThread: decided per frame and sent with the command, so both threads agree.
     const bool pipelined = g_presentOnRenderThread && g_gamePresenting.load(std::memory_order_acquire);
+
+    // SwitchPresentWithoutRecordWait: Present no longer waits for the render thread to record the frame it sends
+    // (below); instead the previous frame is recorded, submitted and presented before this one builds its ImGui
+    // draw data (which the previous frame's DrawImGui command reads), reads the swap chain's size or reuses the
+    // previous frame's intermediary copies. The render thread had a whole frame for that, so this rarely waits.
+    const bool withoutRecordWait = pipelined && g_presentWithoutRecordWait;
+    if (withoutRecordWait)
+    {
+        WaitForPresentTail(false, true);
+        frameTimes[FRAME_TIME_RENDER_THREAD] = FrameTimeLap(frameTimeLap);
+    }
+
+    if (const float asked = g_sceneScaleAsked.exchange(-1.0f, std::memory_order_relaxed); asked > 0.0f)
+        SetSceneScale(asked);
 #endif
 
     RenderCommand cmd;
@@ -5508,6 +6954,14 @@ void Video::Present()
     cmd.type = RenderCommandType::ExecuteCommandList;
 #if defined(__SWITCH__)
     cmd.executeCommandList.pipelined = pipelined;
+    cmd.executeCommandList.captured = withoutRecordWait;
+    if (withoutRecordWait)
+    {
+        cmd.executeCommandList.xboxColorCorrection = Config::XboxColorCorrection;
+        cmd.executeCommandList.brightness = Config::Brightness;
+        cmd.executeCommandList.viewportWidth = Video::s_viewportWidth;
+        cmd.executeCommandList.viewportHeight = Video::s_viewportHeight;
+    }
     if (pipelined)
         g_presentTailsSent.fetch_add(1, std::memory_order_acq_rel);
 #endif
@@ -5523,15 +6977,28 @@ void Video::Present()
 #if defined(__SWITCH__)
     if (pipelined)
     {
-        // The render thread has read everything this frame sent (this thread's copies of shader constants and
-        // vertices included); it submits, presents and gets the next frame ready (PresentOnRenderThread).
-        g_recordedCommandList.wait(false);
-        g_recordedCommandList = false;
-        frameTimes[FRAME_TIME_RENDER_THREAD] = FrameTimeLap(frameTimeLap);
+        if (withoutRecordWait)
+        {
+            // The render thread records this frame while this thread goes on: its copies stay in the current
+            // allocator, and the next frame's go to the other one, whose frame was recorded before the wait at
+            // the start of Present returned.
+            g_intermediaryUploadAllocatorIndex ^= 1;
+            CurrentIntermediaryUploadAllocator().reset();
+            frameTimes[FRAME_TIME_RENDER_THREAD] += FrameTimeLap(frameTimeLap);
+        }
+        else
+        {
+            // The render thread has read everything this frame sent (this thread's copies of shader constants
+            // and vertices included); it submits, presents and gets the next frame ready (PresentOnRenderThread).
+            g_recordedCommandList.wait(false);
+            g_recordedCommandList = false;
+            frameTimes[FRAME_TIME_RENDER_THREAD] = FrameTimeLap(frameTimeLap);
+        }
 
         os::switch_overlay::OnPresent(Video::s_viewportWidth, Video::s_viewportHeight);
         UpdatePipelineCacheSaving();
-        g_intermediaryUploadAllocator.reset();
+        if (!withoutRecordWait)
+            CurrentIntermediaryUploadAllocator().reset();
     }
     else
     {
@@ -5551,8 +7018,13 @@ void Video::Present()
             g_presentWaitProfiler.End();
         }
 
-        RenderCommandSemaphore* signalSemaphores[] = { g_renderSemaphores[g_frame].get() };
-        g_swapChainValid = g_swapChain->present(g_backBufferIndex, signalSemaphores, std::size(signalSemaphores));
+#if defined(__SWITCH__)
+        if (!g_frameGeneration.frame) // (Its thread presents.)
+#endif
+        {
+            RenderCommandSemaphore* signalSemaphores[] = { g_renderSemaphores[g_frame].get() };
+            g_swapChainValid = g_swapChain->present(g_backBufferIndex, signalSemaphores, std::size(signalSemaphores));
+        }
     }
 
 #if defined(__SWITCH__)
@@ -5582,18 +7054,16 @@ void Video::Present()
         const uint64_t *frameTimestamps = g_queryPools[g_frame]->getResults();
         double gpuFrameTime = double(frameTimestamps[1] - frameTimestamps[0]) / 1000000.0;
 #if defined(__SWITCH__)
-        // NVK on Horizon reports timestampPeriod = 1 ns, but one tick is ~1.627 ns (measured
-        // against wall-clock time by nfsmw-nx, docs/measuring.md). Without this the profiler
-        // shows ~60 % of the real GPU time.
-        gpuFrameTime *= 1.627;
         PassProfilerCollect(gpuFrameTime);
+        DynamicSceneFrame(gpuFrameTime);
 #endif
         g_gpuFrameProfiler.Set(gpuFrameTime);
     }
 
     g_dirtyStates = DirtyStates(true);
     g_uploadAllocators[g_frame].reset();
-    g_intermediaryUploadAllocator.reset();
+    for (auto& allocator : g_intermediaryUploadAllocators)
+        allocator.reset();
     g_triangleFanIndexData.reset();
     g_quadIndexData.reset();
 
@@ -5609,7 +7079,7 @@ void Video::Present()
     cmd.type = RenderCommandType::BeginCommandList;
     EnqueueRenderCommand(cmd, true);
 
-    if (Config::FPS >= FPS_MIN && Config::FPS < FPS_MAX)
+    if (const int32_t frameRateLimit = FrameRateLimit(); frameRateLimit != 0)
     {
         using namespace std::chrono_literals;
 
@@ -5636,14 +7106,17 @@ void Video::Present()
             s_next = now;
         }
 
-        s_next += 1000000000ns / Config::FPS;
+        s_next += 1000000000ns / frameRateLimit;
     }
 
 #if defined(__SWITCH__)
-    os::switch_stall_watch::OnFrame();
+    // (Null in the installer, which presents frames before the game is loaded.)
+    os::switch_stall_watch::OnFrame(SWA::SGlobals::ms_IsLoading != nullptr && *SWA::SGlobals::ms_IsLoading);
 
     frameTimes[FRAME_TIME_LIMITER] = FrameTimeLap(frameTimeLap);
     g_frameTimeLastPresentEnd = frameTimeLap;
+    os::switch_cpu_profiler::FrameWorkStart();
+    os::switch_cpu_profiler::CountCore();
     if (frameTimes[FRAME_TIME_WORK] != 0.0)
     {
         std::lock_guard lock(g_frameTimesMutex);
@@ -5657,32 +7130,37 @@ void Video::Present()
     g_presentProfiler.Reset();
 }
 
+int32_t Video::FrameRateLimit()
+{
+    const int32_t limit = Config::FPS >= FPS_MIN && Config::FPS < FPS_MAX ? int32_t(Config::FPS) : 0;
+#if defined(__SWITCH__)
+    // Frame generation holds the game to the frames that it shows twice (30, 25 or 20 a second).
+    if (const int32_t held = lsfg_port::g_heldFrameRate.load(std::memory_order_relaxed); held > 0 && (limit == 0 || held < limit))
+        return held;
+#endif
+    return limit;
+}
+
 void Video::StartPipelinePrecompilation()
 {
     g_shouldPrecompilePipelines = true;
 }
 
+#if !defined(__SWITCH__)
 static void SetRootDescriptor(const UploadAllocation& allocation, size_t index)
 {
-    auto& commandList = g_commandLists[g_frame];
-
-    if (g_vulkan)
-        commandList->setGraphicsPushConstants(0, &allocation.deviceAddress, 8 * index, 8);
-    else
-        commandList->setGraphicsRootDescriptor(allocation.buffer->at(allocation.offset), index);
+    g_commandLists[g_frame]->setGraphicsRootDescriptor(allocation.buffer->at(allocation.offset), index);
 }
-
-static void SetRootDescriptorForDraw(const UploadAllocation& allocation, size_t index)
-{
-#ifdef UNLEASHED_RECOMP_CONSTANTS_UBO
-    if (g_constantsUbo)
-    {
-        g_pendingRootAddresses[index] = allocation.deviceAddress;
-        return;
-    }
 #endif
 
+// A block of the game's constants (0 vertex, 1 pixel, 2 shared) for the next draws.
+static void SetConstantsForDraw(const UploadAllocation& allocation, size_t index)
+{
+#ifdef UNLEASHED_RECOMP_CONSTANTS_UBO
+    g_constantsUboBinding.Record(index, allocation);
+#else
     SetRootDescriptor(allocation, index);
+#endif
 }
 
 #if defined(__SWITCH__)
@@ -5695,7 +7173,7 @@ static void PresentOnRenderThread()
     auto lap = std::chrono::steady_clock::now();
     double times[FRAME_TIME_COUNT]{};
 
-    if (g_swapChainValid)
+    if (g_swapChainValid && !g_frameGeneration.frame) // (Else LSFG's thread presents.)
     {
         RenderCommandSemaphore* signalSemaphores[] = { g_renderSemaphores[g_frame].get() };
         g_swapChainValid = g_swapChain->present(g_backBufferIndex, signalSemaphores, std::size(signalSemaphores));
@@ -5715,8 +7193,9 @@ static void PresentOnRenderThread()
         // Update the GPU profiler with the results from the timestamps of the frame (see Present).
         g_queryPools[g_frame]->queryResults();
         const uint64_t* frameTimestamps = g_queryPools[g_frame]->getResults();
-        const double gpuFrameTime = double(frameTimestamps[1] - frameTimestamps[0]) / 1000000.0 * 1.627;
+        const double gpuFrameTime = double(frameTimestamps[1] - frameTimestamps[0]) / 1000000.0;
         PassProfilerCollect(gpuFrameTime);
+        DynamicSceneFrame(gpuFrameTime);
         g_gpuFrameProfiler.Set(gpuFrameTime);
     }
 
@@ -5740,50 +7219,120 @@ static void PresentOnRenderThread()
 }
 #endif
 
+#if defined(__SWITCH__)
+// SwitchFrameDumpEvery: a picture is copied into the frame's own buffer and written once the frame's fence has passed.
+struct FrameDump
+{
+    std::unique_ptr<RenderBuffer> buffer;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t rowWidth = 0;
+    uint64_t number = 0;
+    bool waiting = false;
+};
+
+static constexpr const char* FRAME_DUMP_NAMES[] = { "frame", "final", "small", "large", "before", "after" };
+static FrameDump g_frameDumps[NUM_FRAMES][std::size(FRAME_DUMP_NAMES)]; // The game's picture, the shown one; the upscaler's two, the anti-aliasing's two.
+static uint64_t g_frameDumpFrame;
+static uint32_t g_frameDumpCount;
+static uint64_t FrameDumpNumber() { return g_frameDumpFrame; }
+
+static bool FrameDumpDue()
+{
+    return Config::SwitchFrameDumpEvery > 0 && g_frameDumpCount < 60 && g_frameDumpFrame % uint64_t(Config::SwitchFrameDumpEvery) == 0;
+}
+
+static void RecordFrameDump(uint32_t which, RenderTexture* texture, uint32_t width, uint32_t height)
+{
+    auto& dump = g_frameDumps[g_frame][which];
+    const uint32_t rowWidth = (width + 63) & ~63u;
+    if (dump.buffer == nullptr || dump.rowWidth * dump.height != rowWidth * height)
+        dump.buffer = g_device->createBuffer(RenderBufferDesc::ReadbackBuffer(uint64_t(rowWidth) * height * 4));
+
+    dump.width = width;
+    dump.height = height;
+    dump.rowWidth = rowWidth;
+    dump.number = g_frameDumpFrame;
+    dump.waiting = true;
+    if (which == 1 && !g_gpuPhases.empty())
+        fprintf(stderr, "[frame dump] %06llu: phase %s\n", (unsigned long long)g_frameDumpFrame, g_gpuPhases[g_gpuPhase].c_str());
+
+    auto& commandList = g_commandLists[g_frame];
+    commandList->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(texture, RenderTextureLayout::COPY_SOURCE));
+    commandList->copyTextureRegion(
+        RenderTextureCopyLocation::PlacedFootprint(dump.buffer.get(), BACKBUFFER_FORMAT, width, height, 1, rowWidth),
+        RenderTextureCopyLocation::Subresource(texture));
+}
+
+// The frame's previous use of its command list is finished.
+static void WriteFrameDumps()
+{
+    for (uint32_t which = 0; which < std::size(FRAME_DUMP_NAMES); which++)
+    {
+        auto& dump = g_frameDumps[g_frame][which];
+        if (!dump.waiting)
+            continue;
+        dump.waiting = false;
+
+        const auto folder = GetUserPath() / "frames";
+        std::error_code ec;
+        std::filesystem::create_directories(folder, ec);
+        FILE* file = fopen((folder / fmt::format("{}_{:06}.bmp", FRAME_DUMP_NAMES[which], dump.number)).string().c_str(), "wb");
+        if (file == nullptr)
+            continue;
+
+        // 32 bits a pixel, top row first; the masks name the channels' order (BI_BITFIELDS).
+        const bool rgba = BACKBUFFER_FORMAT == RenderFormat::R8G8B8A8_UNORM;
+        const uint32_t header[16] =
+        {
+            54 + 12 + dump.width * dump.height * 4, 0, 54 + 12, 40, dump.width, 0u - dump.height, 1 | (32 << 16), 3,
+            dump.width * dump.height * 4, 2835, 2835, 0, 0, rgba ? 0xFFu : 0xFF0000u, 0xFF00, rgba ? 0xFF0000u : 0xFFu
+        };
+        fwrite("BM", 1, 2, file);
+        fwrite(header, 1, sizeof(header), file);
+        const RenderRange everything(0, uint64_t(dump.rowWidth) * dump.height * 4);
+        const auto* pixels = reinterpret_cast<const uint8_t*>(dump.buffer->map(0, &everything));
+        for (uint32_t y = 0; y < dump.height && pixels != nullptr; y++)
+            fwrite(pixels + size_t(y) * dump.rowWidth * 4, 4, dump.width, file);
+        dump.buffer->unmap(0, nullptr);
+        fclose(file);
+    }
+}
+#endif
+
 static void ProcExecuteCommandList(const RenderCommand& cmd)
 {    
+#if defined(__SWITCH__)
+    HeldDrawsBeforeOverlay();
+    const bool frameDumpDue = FrameDumpDue();
+    if (g_sceneOnly.watch)
+        SceneOnlyEndFrame();
+#endif
     if (g_swapChainValid)
     {
-        auto swapChainTexture = g_swapChain->getTexture(g_backBufferIndex);
+        RenderTexture* swapChainTexture = OutputTexture();
+#if defined(__SWITCH__)
+        const auto outputLayout = g_frameGeneration.frame ? RenderTextureLayout::COPY_SOURCE : RenderTextureLayout::PRESENT;
+#else
+        const auto outputLayout = RenderTextureLayout::PRESENT;
+#endif
         if (g_backBuffer->texture == g_intermediaryBackBufferTexture.get())
         {
-            struct
+            bool xboxColorCorrection = Config::XboxColorCorrection;
+            float brightness = Config::Brightness;
+            uint32_t viewportWidth = Video::s_viewportWidth;
+            uint32_t viewportHeight = Video::s_viewportHeight;
+#if defined(__SWITCH__)
+            if (cmd.executeCommandList.captured)
             {
-                float gammaR;
-                float gammaG;
-                float gammaB;
-                uint32_t textureDescriptorIndex;
-
-                int32_t viewportOffsetX;
-                int32_t viewportOffsetY;
-                int32_t viewportWidth;
-                int32_t viewportHeight;
-            } constants;
-
-            if (Config::XboxColorCorrection)
-            {
-                constants.gammaR = 1.2f;
-                constants.gammaG = 1.17f;
-                constants.gammaB = 0.98f;
+                xboxColorCorrection = cmd.executeCommandList.xboxColorCorrection;
+                brightness = cmd.executeCommandList.brightness;
+                viewportWidth = cmd.executeCommandList.viewportWidth;
+                viewportHeight = cmd.executeCommandList.viewportHeight;
             }
-            else
-            {
-                constants.gammaR = 1.0f;
-                constants.gammaG = 1.0f;
-                constants.gammaB = 1.0f;
-            }
+#endif
 
-            float offset = (Config::Brightness - 0.5f) * 1.2f;
-
-            constants.gammaR = 1.0f / std::clamp(constants.gammaR + offset, 0.1f, 4.0f);
-            constants.gammaG = 1.0f / std::clamp(constants.gammaG + offset, 0.1f, 4.0f);
-            constants.gammaB = 1.0f / std::clamp(constants.gammaB + offset, 0.1f, 4.0f);
-            constants.textureDescriptorIndex = g_intermediaryBackBufferTextureDescriptorIndex;
-
-            constants.viewportOffsetX = (int32_t(g_swapChain->getWidth()) - int32_t(Video::s_viewportWidth)) / 2;
-            constants.viewportOffsetY = (int32_t(g_swapChain->getHeight()) - int32_t(Video::s_viewportHeight)) / 2;
-            constants.viewportWidth = Video::s_viewportWidth;
-            constants.viewportHeight = Video::s_viewportHeight;
+            const GammaPassConstants constants = GammaConstantsFor(xboxColorCorrection, brightness, viewportWidth, viewportHeight);
 
             auto &framebuffer = g_backBuffer->framebuffers[swapChainTexture];
             if (!framebuffer)
@@ -5801,11 +7350,19 @@ static void ProcExecuteCommandList(const RenderCommand& cmd)
             };
 
             auto &commandList = g_commandLists[g_frame];
+#if defined(__SWITCH__)
+            if (frameDumpDue)
+                RecordFrameDump(0, g_intermediaryBackBufferTexture.get(), g_intermediaryBackBufferTextureWidth, g_intermediaryBackBufferTextureHeight);
+#endif
             commandList->barriers(RenderBarrierStage::GRAPHICS, srcBarriers, std::size(srcBarriers));
             commandList->setGraphicsPipelineLayout(g_pipelineLayout.get());
             commandList->setPipeline(g_gammaCorrectionPipeline.get());
             commandList->setGraphicsDescriptorSet(g_textureDescriptorSet.get(), 0);
+#if defined(__SWITCH__)
+            commandList->setGraphicsPushConstants(0, &constants, 0, sizeof(constants));
+#else
             SetRootDescriptor(g_uploadAllocators[g_frame].allocate<false>(&constants, sizeof(constants), 0x100), 2);
+#endif
             commandList->setFramebuffer(framebuffer.get());
             commandList->setViewports(RenderViewport(0.0f, 0.0f, g_swapChain->getWidth(), g_swapChain->getHeight()));
             commandList->setScissors(RenderRect(0, 0, g_swapChain->getWidth(), g_swapChain->getHeight()));
@@ -5816,50 +7373,86 @@ static void ProcExecuteCommandList(const RenderCommand& cmd)
 #else
             commandList->drawInstanced(6, 1, 0, 0);
 #endif
-            commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(swapChainTexture, RenderTextureLayout::PRESENT));
+#if defined(__SWITCH__)
+            if (frameDumpDue)
+                RecordFrameDump(1, swapChainTexture, g_swapChain->getWidth(), g_swapChain->getHeight());
+#endif
+            commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(swapChainTexture, outputLayout));
         }
         else
         {
-            AddBarrier(g_backBuffer, RenderTextureLayout::PRESENT);
+            AddBarrier(g_backBuffer, outputLayout);
             FlushBarriers();
         }
     }
 
     auto &commandList = g_commandLists[g_frame];
 #if defined(__SWITCH__)
+    g_frameDumpCount += frameDumpDue;
+    g_frameDumpFrame++;
+    AdvanceInputScript(g_frameDumpFrame);
+    AdvanceMissTrace(g_frameDumpFrame);
     FlushStreamingBuffers(commandList.get());
+    PrepassClose(PREPASS_CLOSE_END);
+    HalfLayersClose();
     PassProfilerEndFrame();
     FrameLogEnd();
+    FinishConditionalCopies();
 #endif
     commandList->writeTimestamp(g_queryPools[g_frame].get(), 1);
     commandList->end();
+#if defined(__SWITCH__)
+    if (plume::g_deko3dTrace)
+    {
+        plume::g_deko3dTrace = false;
+        fprintf(stderr, "[deko3d] frame %llu: %s\n", (unsigned long long)(g_frameDumpFrame - 1), plume::Deko3DTraceTake().c_str());
+    }
+#endif
 #if defined(__SWITCH__)
     g_commandListOpen = false;
 
     // SwitchPresentOnRenderThread: every command of the frame is recorded; the D3D thread may go on.
     const bool pipelined = cmd.executeCommandList.pipelined;
-    if (pipelined)
+    if (pipelined && !cmd.executeCommandList.captured)
     {
         g_recordedCommandList = true;
         g_recordedCommandList.notify_one();
     }
 #endif
 
+#if defined(__SWITCH__)
+    // SwitchDepthPrepass: a frame of three lists, in their order.
+    const RenderCommandList *commandLists[3];
+    const uint32_t commandListCount = PrepassFrameLists(commandList.get(), commandLists);
+#else
+    const RenderCommandList *commandLists[] = { commandList.get() };
+    const uint32_t commandListCount = std::size(commandLists);
+#endif
+
     if (g_swapChainValid)
     {
-        const RenderCommandList *commandLists[] = { commandList.get() };
         RenderCommandSemaphore *waitSemaphores[] = { g_acquireSemaphores[g_frame].get() };
         RenderCommandSemaphore *signalSemaphores[] = { g_renderSemaphores[g_frame].get() };
 
+#if defined(__SWITCH__)
+        if (g_frameGeneration.frame)
+            FrameGenerationBeforeSubmit();
+#endif
+
         g_queue->executeCommandLists(
-            commandLists, std::size(commandLists),
+            commandLists, commandListCount,
             waitSemaphores, std::size(waitSemaphores),
             signalSemaphores, std::size(signalSemaphores),
             g_commandFences[g_frame].get());
+
+#if defined(__SWITCH__)
+        if (g_frameGeneration.frame)
+            FrameGenerationSubmit();
+#endif
     }
     else
     {
-        g_queue->executeCommandLists(commandList.get(), g_commandFences[g_frame].get());
+        g_queue->executeCommandLists(commandLists, commandListCount, nullptr, 0, nullptr, 0, g_commandFences[g_frame].get());
     }
 
     g_commandListStates[g_frame] = true;
@@ -5878,7 +7471,14 @@ static void ProcExecuteCommandList(const RenderCommand& cmd)
 
 static void ProcBeginCommandList(const RenderCommand& cmd)
 {
+#if defined(__SWITCH__)
+    WriteFrameDumps();
+#endif
     DestructTempResources();
+#if defined(__SWITCH__)
+    // The back end's own account of a saved frame: draws, clears, target binds, barriers (Deko3DTraceToken).
+    plume::g_deko3dTrace = FrameDumpDue();
+#endif
     BeginCommandList();
 #if defined(__SWITCH__)
     FrameLogBegin();
@@ -5893,26 +7493,11 @@ static void ProcBeginCommandList(const RenderCommand& cmd)
 #ifdef UNLEASHED_RECOMP_CONSTANTS_UBO
     // New command buffer: nothing is bound, and every block is re-uploaded (all states are dirty).
     g_constantsUboBinding = {};
-    InvalidatePushedRootAddresses();
 #endif
-
 #if defined(__SWITCH__)
-    static bool s_reportedNvkDifference = false;
-    if (!s_reportedNvkDifference)
-    {
-        const NvkSwitchSet4Header* set4 = &nvk_switch_set4;
-        const NvkSwitchDraw* draw = &nvk_switch_dibujo;
-        bool disabled = set4 != nullptr && set4->version == 1 && __atomic_load_n(&set4->disabled, __ATOMIC_RELAXED) != 0;
-        for (size_t i = 0; draw != nullptr && draw->version == 1 && i < 5; i++)
-            disabled |= __atomic_load_n(&draw->improvements[i].disabled, __ATOMIC_RELAXED) != 0;
-
-        if (disabled)
-        {
-            s_reportedNvkDifference = true;
-            fprintf(stderr, "NVK fast paths: a driver self-check saw a difference and turned its path off for this session.\n");
-        }
-    }
+    g_pushedConstants.BeginList(g_device.get());
 #endif
+
 }
 
 static GuestSurface* GetBackBuffer() 
@@ -5971,6 +7556,44 @@ void Video::ComputeViewportDimensions()
     AspectRatioPatches::ComputeOffsets();
 }
 
+// The scene's size, which the game makes its targets for (SetResolution): the screen's, by Resolution Scale, or by
+// SwitchSceneScale in its place.
+static uint32_t SceneSide(uint32_t screen)
+{
+#if defined(__SWITCH__)
+    const float scale = g_sceneScale.load(std::memory_order_relaxed);
+    if (deko3d_port::scene_scale::On(scale))
+        return deko3d_port::scene_scale::Side(screen, scale);
+    return deko3d_port::scene_scale::OptionSide(screen, Config::ResolutionScale);
+#else
+    return uint32_t(round(screen * Config::ResolutionScale));
+#endif
+}
+
+uint32_t Video::SceneWidth()
+{
+    return SceneSide(s_viewportWidth);
+}
+
+uint32_t Video::SceneHeight()
+{
+    return SceneSide(s_viewportHeight);
+}
+
+#if defined(__SWITCH__)
+// On the game's thread, the render thread waiting: the game makes its targets anew at the next frame (sub_8258CAE0).
+static void SetSceneScale(float key)
+{
+    const float scale = deko3d_port::scene_scale::Effective(key);
+    if (g_sceneScale.exchange(scale, std::memory_order_relaxed) == scale)
+        return;
+
+    g_needsResize = true;
+    fprintf(stderr, "[scene scale] %.3f: %ux%u on a screen of %ux%u\n", scale, Video::SceneWidth(), Video::SceneHeight(),
+        Video::s_viewportWidth, Video::s_viewportHeight);
+}
+#endif
+
 static RenderFormat ConvertFormat(uint32_t format)
 {
     switch (format)
@@ -6013,6 +7636,9 @@ static GuestTexture* CreateTexture(uint32_t width, uint32_t height, uint32_t dep
     desc.mipLevels = levels;
     desc.arraySize = 1;
     desc.format = ConvertFormat(format);
+#if defined(__SWITCH__)
+    desc.format = SceneImageFormat(desc.format, usage != 0, texture->type == ResourceType::Texture && levels == 1 && depth <= 1, width, height);
+#endif
 
     if (desc.format == RenderFormat::D32_FLOAT)
         desc.flags = RenderTextureFlag::DEPTH_TARGET;
@@ -6110,6 +7736,9 @@ static GuestSurface* CreateSurface(uint32_t width, uint32_t height, uint32_t for
     desc.arraySize = 1;
     desc.multisampling.sampleCount = multiSample != 0 && Config::AntiAliasing != EAntiAliasing::None ? int32_t(Config::AntiAliasing.Value) : RenderSampleCount::COUNT_1;
     desc.format = ConvertFormat(format);
+#if defined(__SWITCH__)
+    desc.format = SceneImageFormat(desc.format, true, true, width, height);
+#endif
     desc.flags = desc.format == RenderFormat::D32_FLOAT ? RenderTextureFlag::DEPTH_TARGET : RenderTextureFlag::RENDER_TARGET;
 
     auto surface = g_userHeap.AllocPhysical<GuestSurface>(desc.format == RenderFormat::D32_FLOAT ? 
@@ -6143,6 +7772,30 @@ static GuestSurface* CreateSurface(uint32_t width, uint32_t height, uint32_t for
     return surface;
 }
 
+#if defined(__SWITCH__)
+// SwitchFsr3: a draw into a scene of the whole size against a depth buffer of one sample, by a vertex shader that turns
+// positions (not a full-screen pass: those keep their pixels). Its projection and view are counted, and it is shifted.
+static void NoteTemporalDraw()
+{
+    auto& t = g_temporal;
+    const GuestSurface* const depth = g_depthStencil;
+    const GuestShader* const shader = g_pipelineState.vertexShader;
+    bool shifted = false;
+    if (depth != nullptr && depth->sampleCount == RenderSampleCount::COUNT_1 && depth->width == Video::SceneWidth() &&
+        depth->height == Video::SceneHeight() && g_viewport.x == 0.0f && g_viewport.y == 0.0f && g_viewport.width == float(depth->width) &&
+        g_viewport.height == float(depth->height) && shader != nullptr && shader->shaderCacheEntry != nullptr &&
+        (shader->shaderCacheEntry->flags & SHADER_FLAG_POSITION_PASS_THROUGH) == 0)
+    {
+        shifted = t.camera.Note(depth, (g_pipelineState.specConstants & SPEC_CONSTANT_REVERSE_Z) != 0, g_vertexShaderConstants) && t.jittered;
+    }
+    if (shifted != t.shifted)
+    {
+        t.shifted = shifted;
+        g_dirtyStates.viewport = true;
+    }
+}
+#endif
+
 static void FlushViewport()
 {
     auto& commandList = g_commandLists[g_frame];
@@ -6153,6 +7806,14 @@ static void FlushViewport()
 
         if (viewport.minDepth > viewport.maxDepth)
             std::swap(viewport.minDepth, viewport.maxDepth);
+
+#if defined(__SWITCH__)
+        if (g_temporal.shifted)
+        {
+            viewport.x += g_temporal.jitter[0];
+            viewport.y += g_temporal.jitter[1];
+        }
+#endif
 
         commandList->setViewports(viewport);
 
@@ -6192,7 +7853,18 @@ static void ProcStretchRect(const RenderCommand& cmd)
     const bool isDepthStencil = (args.flags & 0x4) != 0;
     const auto surface = isDepthStencil ? g_depthStencil : g_renderTarget;
 #if defined(__SWITCH__)
+    PrepassClose(PREPASS_CLOSE_RESOLVE);
+    HalfLayersClose();
+    HeldDrawsBeforeResolve(surface);
     FrameLogResolve(surface, args.texture);
+    if (g_sceneOnly.apart && surface == g_backBuffer)
+        SceneOnlyCannot("a copy of the back buffer behind the scene's");
+
+    // SwitchDepthRestoreAlias: a resolve of the target reads its values (the copy first); SwitchSubmitTimeCopies: a
+    // surface given a copy decided at submit is read.
+    if (surface == g_depthAlias.target)
+        MaterializeDepthAlias(false);
+    NoteConditionalSurfaceUse(surface);
 #endif
 
     // Erase previous pending command so it doesn't cause the texture to be overriden.
@@ -6203,6 +7875,15 @@ static void ProcStretchRect(const RenderCommand& cmd)
     surface->destinationTextures.emplace(args.texture);
 #if defined(__SWITCH__)
     args.texture->pendingCarried = false;
+
+    // SwitchSubmitTimeCopies: a colour resolve rewrites every texel of the texture before its own image can be read
+    // again (until then its slots sample the surface; the copy or hand-over comes before the surface changes, before
+    // a CPU update of the texture, before a draw that samples it from a multisampled surface, or at the end of the
+    // frame; render targets are destroyed only on the D3D thread, never between a frame's end and the next one's
+    // start, where a pending resolve would be forgotten). A depth resolve still pending at the end of the frame is
+    // dropped instead, so for depth only the copy itself counts.
+    if (surface->format != RenderFormat::D32_FLOAT)
+        NoteConditionalCopyRewrite(args.texture);
 #endif
 
     // If the texture is assigned to any slots, set it again. This'll also push the barrier.
@@ -6307,7 +7988,7 @@ static bool PopulateBarriersForStretchRect(GuestSurface* renderTarget, GuestSurf
             if (multiSampling && g_hardwareResolve)
             {
                 // Hardware depth resolve is only supported on D3D12 when programmable sample positions are available.
-                bool hardwareDepthResolveAvailable = g_hardwareDepthResolve && !g_vulkan && g_capabilities.sampleLocations;
+                bool hardwareDepthResolveAvailable = g_hardwareDepthResolve && !g_deko3d && g_capabilities.sampleLocations;
 
                 if (surface->format != RenderFormat::D32_FLOAT || hardwareDepthResolveAvailable)
                 {
@@ -6350,12 +8031,13 @@ static void ExecutePendingStretchRectCommands(GuestSurface* renderTarget, GuestS
 #if defined(__SWITCH__)
                 PassProfilerCopy(surface, texture);
                 texture->pendingCarried = false;
+                NoteConditionalCopyRewrite(texture);
 #endif
                 bool shaderResolve = true;
 
                 if (multiSampling && g_hardwareResolve)
                 {
-                    bool hardwareDepthResolveAvailable = g_hardwareDepthResolve && !g_vulkan && g_capabilities.sampleLocations;
+                    bool hardwareDepthResolveAvailable = g_hardwareDepthResolve && !g_deko3d && g_capabilities.sampleLocations;
 
                     if (surface->format != RenderFormat::D32_FLOAT || hardwareDepthResolveAvailable)
                     {
@@ -6439,6 +8121,16 @@ static void ExecutePendingStretchRectCommands(GuestSurface* renderTarget, GuestS
                         }
                     }
 
+#if defined(__SWITCH__)
+                    // SwitchSubmitTimeCopies: whether the copy draws anything is decided at submit.
+                    uint32_t conditionalSlot = UINT32_MAX;
+                    if (!multiSampling && CanCopyConditionally(texture))
+                    {
+                        conditionalSlot = BeginConditionalCopy(texture);
+                        pipeline = ConditionalCopyPipeline(texture->format);
+                    }
+#endif
+
                     if (texture->framebuffer == nullptr)
                     {
                         if (texture->format == RenderFormat::D32_FLOAT)
@@ -6461,6 +8153,8 @@ static void ExecutePendingStretchRectCommands(GuestSurface* renderTarget, GuestS
                         commandList->setFramebuffer(texture->framebuffer.get());
                         g_framebuffer = texture->framebuffer.get();
 #if defined(__SWITCH__)
+                        if (texture->format == RenderFormat::D32_FLOAT)
+                            SceneNoteDepthBound(texture->texture);
                         g_profilerFramebufferChanges++;
 #endif
                     }
@@ -6468,14 +8162,18 @@ static void ExecutePendingStretchRectCommands(GuestSurface* renderTarget, GuestS
                     commandList->setPipeline(pipeline);
                     commandList->setViewports(RenderViewport(0.0f, 0.0f, float(texture->width), float(texture->height), 0.0f, 1.0f));
                     commandList->setScissors(RenderRect(0, 0, texture->width, texture->height));
+#if defined(__SWITCH__)
+                    if (conditionalSlot != UINT32_MAX)
+                    {
+                        PushConditionalCopyConstants(commandList.get(), surface->descriptorIndex, conditionalSlot);
+                    }
+                    else
+#endif
                     commandList->setGraphicsPushConstants(0, &surface->descriptorIndex, 0, sizeof(uint32_t));
 #if defined(__SWITCH__)
                     commandList->drawInstanced(g_singleCopyTriangle ? 3 : 6, 1, 0, 0);
 #else
                     commandList->drawInstanced(6, 1, 0, 0);
-#endif
-#ifdef UNLEASHED_RECOMP_CONSTANTS_UBO
-                    InvalidatePushedRootAddresses();
 #endif
 
                     g_dirtyStates.renderTargetAndDepthStencil = true;
@@ -6483,9 +8181,13 @@ static void ExecutePendingStretchRectCommands(GuestSurface* renderTarget, GuestS
                     g_dirtyStates.pipelineState = true;
                     g_dirtyStates.scissorRect = true;
 
-                    if (g_vulkan)
+                    if (g_deko3d)
                     {
-                        g_dirtyStates.vertexShaderConstants = true; // The push constant call invalidates vertex shader constants.
+#if defined(__SWITCH__)
+                        // SwitchCopyKeepsVertexConstants (from MarathonRecomp-NX): the block uploaded last is still bound and intact.
+                        if (!g_copyKeepsVertexConstants)
+#endif
+                        g_dirtyStates.vertexShaderConstants = true;
                         g_dirtyStates.depthBias = true; // Static depth bias in copy pipeline invalidates dynamic depth bias.
                     }
                 }
@@ -6582,6 +8284,7 @@ static void ForgetPendingResolves(GuestResource* resource)
 static void ProcExecutePendingStretchRectCommands(const RenderCommand& cmd)
 {
 #if defined(__SWITCH__)
+    HeldDrawsBeforeOverlay();
     g_resolveCopyTrigger = PASS_PROFILER_COPIES_AT_PRESENT;
 
     if (g_keepResolvesPending)
@@ -6674,6 +8377,15 @@ static void ProcExecutePendingStretchRectCommands(const RenderCommand& cmd)
 
 static void SetFramebuffer(GuestSurface* renderTarget, GuestSurface* depthStencil, bool settingForClear)
 {
+#if defined(__SWITCH__)
+    // SwitchReadOnlyDepthSampling: a framebuffer with the depth buffer attached read-only is one of its own (its key
+    // tagged with bit 0: a texture pointer is never odd), selected again when draws switch between the two. (Any other
+    // binding of a framebuffer marks the targets dirty, so this needs only the last draw's choice.)
+    const bool depthReadOnly = g_depthReadOnly && depthStencil != nullptr && !settingForClear;
+    if (!settingForClear && depthReadOnly != g_lastFramebufferDepthReadOnly)
+        g_dirtyStates.renderTargetAndDepthStencil = true;
+#endif
+
     if (settingForClear || g_dirtyStates.renderTargetAndDepthStencil)
     {
         GuestSurface* framebufferContainer = nullptr;
@@ -6697,6 +8409,14 @@ static void SetFramebuffer(GuestSurface* renderTarget, GuestSurface* depthStenci
 
         auto& commandList = g_commandLists[g_frame];
 
+#if defined(__SWITCH__)
+        if (depthReadOnly)
+            framebufferKey = reinterpret_cast<RenderTexture*>(reinterpret_cast<uintptr_t>(framebufferKey) | 1);
+
+        if (!settingForClear)
+            g_lastFramebufferDepthReadOnly = depthReadOnly;
+#endif
+
         if (framebufferContainer != nullptr)
         {
             auto& framebuffer = framebufferContainer->framebuffers[framebufferKey];
@@ -6714,6 +8434,9 @@ static void SetFramebuffer(GuestSurface* renderTarget, GuestSurface* depthStenci
                 if (depthStencil != nullptr)
                     desc.depthAttachment = depthStencil->texture;
 
+#if defined(__SWITCH__)
+                desc.depthAttachmentReadOnly = depthReadOnly;
+#endif
                 framebuffer = g_device->createFramebuffer(desc);
             }
 
@@ -6721,6 +8444,7 @@ static void SetFramebuffer(GuestSurface* renderTarget, GuestSurface* depthStenci
             {
 #if defined(__SWITCH__)
                 PassProfilerFramebuffer(renderTarget, depthStencil);
+                SceneNoteDepthBound(depthStencil != nullptr ? depthStencil->texture : nullptr);
                 FrameLogPass(renderTarget, depthStencil);
                 g_profilerFramebufferChanges++;
 #endif
@@ -6768,7 +8492,9 @@ static void Clear(GuestDevice* device, uint32_t flags, uint32_t, be<float>* colo
 // descriptors and framebuffers stay alive until the frame's commands, which may use them, are done.
 static bool CanHandOver(const GuestSurface* surface, const GuestTexture* texture)
 {
-    return CanKeepResolvePending(surface) && texture->handOverCapable && texture->textureHolder != nullptr &&
+    // (SwitchDepthRestoreAlias: neither image of an alias changes hands while it holds.)
+    return CanKeepResolvePending(surface) && texture->handOverCapable && texture->textureHolder != nullptr && !LastCopyHasSwapImage(surface) &&
+        surface != g_depthAlias.target && surface != g_depthAlias.source &&
         texture->patchedTexture == nullptr && texture->recreatedCubeMapTexture == nullptr && texture->width == surface->width &&
         texture->height == surface->height && texture->format == surface->format;
 }
@@ -6777,6 +8503,11 @@ static bool CanHandOver(const GuestSurface* surface, const GuestTexture* texture
 // holds, valid until the frame's commands are done.
 static uint32_t HandOverSurfaceImage(GuestSurface* surface, GuestTexture* texture)
 {
+    // SwitchSubmitTimeCopies: the texture's image is replaced (its old one goes to the surface, overwritten there); the
+    // surface's image is read (it becomes the texture's).
+    NoteConditionalCopyRewrite(texture);
+    NoteConditionalSurfaceUse(surface);
+
     // Barriers still pending are keyed by image and stay right across the swap (each object's layout
     // moves with its image), so they go out with the caller's batch instead of one of their own.
     const uint32_t oldSurfaceDescriptor = surface->descriptorIndex;
@@ -7014,6 +8745,8 @@ static uint32_t FormatChannelMask(RenderFormat format)
     case RenderFormat::R16G16_UNORM:
     case RenderFormat::R32G32_FLOAT:
         return 0x3;
+    case RenderFormat::R11G11B10_FLOAT: // SwitchSceneR11G11B10
+        return 0x7;
     case RenderFormat::R8G8B8A8_UNORM:
     case RenderFormat::B8G8R8A8_UNORM:
     case RenderFormat::R16G16B16A16_FLOAT:
@@ -7096,7 +8829,7 @@ static_assert(std::size(g_profilerExactCoverageMisses) == EXACT_COVERAGE_MISS_CO
 // shader whose position is the POSITION input with w = 1 plus the half-pixel offset
 // (SHADER_FLAG_POSITION_PASS_THROUGH), inside the depth range and not culled. The GPU then covers each pixel
 // whose centre lies inside the rectangle, the viewport and the scissor; a centre on the diagonal belongs to
-// exactly one of the two triangles (Vulkan's rule for a shared edge). Centres on or within EDGE_MARGIN of an
+// exactly one of the two triangles (the top-left rule). Centres on or within EDGE_MARGIN of an
 // outer edge depend on the rasterizer's tie rule and sub-pixel rounding: those pixels go into `edges`. The
 // caller checks that every covered pixel is written in full.
 static bool GetFullScreenCoverage(const GuestSurface* surface, EdgePixels& edges)
@@ -7106,7 +8839,7 @@ static bool GetFullScreenCoverage(const GuestSurface* surface, EdgePixels& edges
 
     const auto& draw = g_currentDrawVertices;
 
-    // The two triangles in Vulkan's vertex order (facing) and the vertices of the edge they share.
+    // The two triangles in the GPU's vertex order (facing) and the vertices of the edge they share.
     uint32_t triangles[2][3];
     uint32_t shared0, shared1;
     switch (draw.primitiveType)
@@ -7236,7 +8969,7 @@ static bool GetFullScreenCoverage(const GuestSurface* surface, EdgePixels& edges
     }
 
     // Facing: twice the signed area with y down is positive for a triangle that turns clockwise on screen,
-    // which plume's pipelines make the front face (VK_FRONT_FACE_CLOCKWISE; D3DCULL_CW culls FRONT).
+    // which plume's pipelines make the front face (D3DCULL_CW culls FRONT).
     if (g_pipelineState.cullMode != RenderCullMode::NONE)
     {
         for (const auto& triangle : triangles)
@@ -7384,18 +9117,19 @@ static void FinishEdgePixels(const GuestSurface* surface)
             commandList->setScissors(pending.edges.rects[i]);
             commandList->drawInstanced(g_singleCopyTriangle ? 3 : 6, 1, 0, 0);
         }
-#ifdef UNLEASHED_RECOMP_CONSTANTS_UBO
-        InvalidatePushedRootAddresses();
-#endif
 
         // The draw sets its own state again (as after FinishCoverageFixup).
         g_dirtyStates.viewport = true;
         g_dirtyStates.pipelineState = true;
         g_dirtyStates.scissorRect = true;
 
-        if (g_vulkan)
+        if (g_deko3d)
         {
-            g_dirtyStates.vertexShaderConstants = true; // The push constant call invalidates vertex shader constants.
+#if defined(__SWITCH__)
+            // SwitchCopyKeepsVertexConstants (from MarathonRecomp-NX): the block uploaded last is still bound and intact.
+            if (!g_copyKeepsVertexConstants)
+#endif
+            g_dirtyStates.vertexShaderConstants = true;
             g_dirtyStates.depthBias = true;
         }
     }
@@ -7534,10 +9268,13 @@ static void IssueDeferredDepthClear()
     auto& clear = g_deferredDepthClear;
     clear.pending = false;
 
+    PrepassClose(PREPASS_CLOSE_CLEAR);
+    SceneDepthReadsBeforeClear(clear.surface);
     AddBarrier(clear.surface, RenderTextureLayout::DEPTH_WRITE);
     FlushBarriers();
     SetFramebuffer(nullptr, clear.surface, true);
     g_commandLists[g_frame]->clearDepth(true, clear.z);
+    SceneNoteDepthCleared(clear.surface->texture);
 }
 
 // Whether the draw being flushed writes every pixel of `surface` (its depth buffer) but `edges` with depth values
@@ -7579,6 +9316,210 @@ static bool DrawReplacesDepth(GuestSurface* surface, EdgePixels& edges)
     }
 
     return GetFullScreenCoverage(surface, edges);
+}
+
+// [Switch] Round 15, SwitchDepthRestoreAlias. After its post-processing the game fills a second depth buffer with the
+// main one's values (a full-screen draw of a depth-copy shader that reads the main depth's pending resolve: depth
+// test ALWAYS with writes) and draws a late pass against it that only tests depth. The restore is not drawn: the
+// second buffer (the target) stands for the first (the source) until the two would differ, and draws that only test
+// the target are tested against the source itself, attached read-only (DEPTH_READ, where its pending resolves can
+// still be sampled). Exact: the restore would have written every pixel of the target (a proven full-screen quad
+// without uncertain edge pixels, no discard, no alpha test or coverage, ALWAYS) with the value of the source's texel
+// at that pixel (point sampling, each pixel's own texel), saturated and clamped to the [0, 1] depth range, which
+// leaves a depth value unchanged; so a test against the source gives what a test against the target would have.
+// Before anything could tell the two apart, the target gets that copy for real (MaterializeDepthAlias): a draw that
+// writes the target's depth, a resolve of the target, the source about to change (a draw writing its depth, a depth
+// clear of it, its destruction); a depth clear of the target ends the alias with nothing to copy. Hand-overs of either
+// image are not made while the alias holds. The copy made because the source changes is decided at submit
+// (SwitchSubmitTimeCopies' mechanism): it draws nothing when the target's next use in the frame is a depth clear.
+static bool TryDepthRestoreAlias(const uint8_t* vertices, uint32_t vertexCount, uint32_t stride)
+{
+    const GuestShader* vertexShader = g_pipelineState.vertexShader;
+    const GuestShader* pixelShader = g_pipelineState.pixelShader;
+    if (pixelShader == nullptr || pixelShader->shaderCacheEntry == nullptr ||
+        (pixelShader->shaderCacheEntry->flags & SHADER_FLAG_DEPTH_COPY) == 0 || vertices == nullptr)
+    {
+        return false;
+    }
+
+    constexpr uint32_t PASS_THROUGH = SHADER_FLAG_POSITION_PASS_THROUGH | SHADER_FLAG_TEXCOORD_PASS_THROUGH;
+    if (vertexShader == nullptr || vertexShader->shaderCacheEntry == nullptr ||
+        (vertexShader->shaderCacheEntry->flags & PASS_THROUGH) != PASS_THROUGH)
+    {
+        return false;
+    }
+
+    const auto& state = g_pipelineState;
+    GuestSurface* const renderTarget = state.colorWriteEnable != 0 ? g_renderTarget : nullptr;
+    GuestSurface* const target = state.zEnable ? g_depthStencil : nullptr;
+    if (target == nullptr || renderTarget != nullptr || !state.zWriteEnable || target->format != RenderFormat::D32_FLOAT ||
+        target->sampleCount != RenderSampleCount::COUNT_1 || !target->destinationTextures.empty() ||
+        std::min(g_viewport.minDepth, g_viewport.maxDepth) != 0.0f || std::max(g_viewport.minDepth, g_viewport.maxDepth) != 1.0f)
+    {
+        return false;
+    }
+
+    const uint32_t pixelFlags = pixelShader->shaderCacheEntry->flags;
+    const uint32_t slot = (pixelFlags >> SHADER_FLAG_COPY_SLOT_SHIFT) & SHADER_FLAG_COPY_SLOT_MASK;
+    const GuestTexture* texture = slot < std::size(g_textures) ? g_textures[slot] : nullptr;
+    GuestSurface* const source = texture != nullptr ? texture->sourceSurface : nullptr;
+    if (source == nullptr || source == target || source->format != RenderFormat::D32_FLOAT ||
+        source->sampleCount != RenderSampleCount::COUNT_1 || source->width != target->width || source->height != target->height ||
+        g_sharedConstants.texture2DIndices[slot] != source->descriptorIndex ||
+        (g_deferredDepthClear.pending && g_deferredDepthClear.surface == source))
+    {
+        return false;
+    }
+
+    const RenderSamplerDesc& sampler = g_samplerDescs[slot];
+    if (sampler.minFilter != RenderFilter::NEAREST || sampler.magFilter != RenderFilter::NEAREST || sampler.anisotropyEnabled)
+        return false;
+
+    // Each pixel reads its own texel (as IsIdentityRestore: POSITION and TEXCOORD0 passed through, 32-bit floats in
+    // stream 0; at every vertex the texture coordinates are the framebuffer position over the size, within 1/64 texel).
+    const GuestVertexDeclaration* declaration = state.vertexDeclaration;
+    const RenderInputElement* position = nullptr;
+    const RenderInputElement* texcoord = nullptr;
+    for (uint32_t i = 0; i < declaration->inputElementCount; i++)
+    {
+        const RenderInputElement& element = declaration->inputElements[i];
+        if (element.location == 0)
+            position = &element;
+        else if (element.location == 4)
+            texcoord = &element;
+    }
+
+    auto floatComponents = [](const RenderInputElement* element)
+        {
+            if (element == nullptr || element->slotIndex != 0)
+                return 0u;
+
+            switch (element->format)
+            {
+            case RenderFormat::R32G32_FLOAT:
+                return 2u;
+            case RenderFormat::R32G32B32_FLOAT:
+                return 3u;
+            case RenderFormat::R32G32B32A32_FLOAT:
+                return 4u;
+            default:
+                return 0u;
+            }
+        };
+
+    const uint32_t positionComponents = floatComponents(position);
+    const uint32_t texcoordComponents = floatComponents(texcoord);
+    if (positionComponents == 0 || texcoordComponents == 0 || position->alignedByteOffset + positionComponents * 4 > stride ||
+        texcoord->alignedByteOffset + 8 > stride || vertexCount == 0 || vertexCount > 64 ||
+        (declaration->swappedTexcoords & 1) != 0)
+    {
+        return false;
+    }
+
+    const double offsetX = 1.0f / float(target->width);
+    const double offsetY = -1.0f / float(target->height);
+    const double width = double(target->width);
+    const double height = double(target->height);
+    constexpr double TOLERANCE = 1.0 / 64.0; // texels
+
+    for (uint32_t i = 0; i < vertexCount; i++)
+    {
+        const uint8_t* vertex = vertices + size_t(i) * stride;
+        auto load = [](const uint8_t* data)
+            {
+                uint32_t value;
+                memcpy(&value, data, sizeof(value));
+                return double(std::bit_cast<float>(ByteSwap(value)));
+            };
+
+        const double x = load(vertex + position->alignedByteOffset);
+        const double y = load(vertex + position->alignedByteOffset + 4);
+        const double z = positionComponents >= 3 ? load(vertex + position->alignedByteOffset + 8) : 0.0;
+        const double u = load(vertex + texcoord->alignedByteOffset);
+        const double v = load(vertex + texcoord->alignedByteOffset + 4);
+
+        const double fx = double(g_viewport.x) + (x + offsetX + 1.0) * double(g_viewport.width) * 0.5;
+        const double fy = double(g_viewport.y) + (1.0 - (y + offsetY)) * double(g_viewport.height) * 0.5;
+
+        if (!std::isfinite(fx) || !std::isfinite(fy) || !std::isfinite(u) || !std::isfinite(v) || !(z >= 0.0 && z <= 1.0) ||
+            std::abs(u * width - fx) > TOLERANCE || std::abs(v * height - fy) > TOLERANCE)
+        {
+            return false;
+        }
+    }
+
+    // Every pixel of the target written whatever its old value, none left uncertain at the edges.
+    EdgePixels edges;
+    if (!DrawReplacesDepth(target, edges) || edges.count != 0)
+        return false;
+
+    // Another alias goes first (its copy decided at submit).
+    if (g_depthAlias.target != nullptr && g_depthAlias.target != target)
+        MaterializeDepthAlias(true);
+
+    g_depthAlias.target = target;
+    g_depthAlias.source = source;
+
+    // The restore rewrites every pixel of the target: a copy into it decided at submit earlier in the frame is never
+    // seen (while the alias holds, the target's own image is not used).
+    NoteConditionalSurfaceRewrite(target);
+
+    // The target's waiting clear (SwitchSkipOverwrittenDepthClears), which the restore would have overwritten.
+    if (g_deferredDepthClear.pending && g_deferredDepthClear.surface == target)
+        g_deferredDepthClear.pending = false;
+
+    g_profilerDepthAliasRestores++;
+    return true;
+}
+
+// The copy the restore draw would have made, of the source's depth into the target, now (before the source changes,
+// or before the target is written or read in a way the alias does not cover); `conditional`: decided at submit.
+static void MaterializeDepthAlias(bool conditional)
+{
+    GuestSurface* const target = g_depthAlias.target;
+    GuestSurface* const source = g_depthAlias.source;
+    g_depthAlias = {};
+    if (target == nullptr || !g_commandListOpen)
+        return;
+
+    PrepassClose(PREPASS_CLOSE_STATE);
+    auto& commandList = g_commandLists[g_frame];
+    AddBarrier(source, RenderTextureLayout::SHADER_READ);
+    AddBarrier(target, RenderTextureLayout::DEPTH_WRITE);
+    FlushBarriers();
+    SetFramebuffer(nullptr, target, true);
+
+    uint32_t slot = UINT32_MAX;
+    RenderPipeline* pipeline = g_copyDepthPipeline.get();
+    if (conditional && g_conditionalCopyDepthPipeline != nullptr && g_conditionalCopies.size() < CONDITIONAL_COPY_SLOTS)
+    {
+        slot = BeginConditionalSurfaceCopy(target);
+        pipeline = g_conditionalCopyDepthPipeline.get();
+    }
+
+    commandList->setPipeline(pipeline);
+    commandList->setViewports(RenderViewport(0.0f, 0.0f, float(target->width), float(target->height), 0.0f, 1.0f));
+    commandList->setScissors(RenderRect(0, 0, target->width, target->height));
+    if (slot != UINT32_MAX)
+    {
+        PushConditionalCopyConstants(commandList.get(), source->descriptorIndex, slot);
+    }
+    else
+    {
+        commandList->setGraphicsPushConstants(0, &source->descriptorIndex, 0, sizeof(uint32_t));
+    }
+    commandList->drawInstanced(g_singleCopyTriangle ? 3 : 6, 1, 0, 0);
+    g_sceneZcullImage = nullptr; // The pixel shader wrote the depth (plume drops the data: the base's port 426).
+
+    g_dirtyStates.renderTargetAndDepthStencil = true;
+    g_dirtyStates.viewport = true;
+    g_dirtyStates.pipelineState = true;
+    g_dirtyStates.scissorRect = true;
+    if (!g_copyKeepsVertexConstants)
+        g_dirtyStates.vertexShaderConstants = true;
+    g_dirtyStates.depthBias = true;
+
+    g_profilerDepthAliasCopies++;
 }
 
 // At the start of FlushRenderStateForRenderThread.
@@ -7646,6 +9587,9 @@ enum RestoreMiss
 //   and the viewport's [0, 1] depth range leave it unchanged;
 // - nothing else is written: no blending, no depth write for a colour copy, no colour write for a depth copy
 //   (discarded pixels, from the alpha test or any depth test, keep their value anyway).
+static bool MapsOwnTexels(const uint8_t* vertices, uint32_t vertexCount, uint32_t stride, const GuestSurface* framebufferSurface,
+    const GuestSurface* target, double tolerance = 1.0 / 64.0); // texels
+
 static bool IsIdentityRestore(const uint8_t* vertices, uint32_t vertexCount, uint32_t stride)
 {
     const GuestShader* vertexShader = g_pipelineState.vertexShader;
@@ -7707,8 +9651,23 @@ static bool IsIdentityRestore(const uint8_t* vertices, uint32_t vertexCount, uin
         return false;
     }
 
+    if (!MapsOwnTexels(vertices, vertexCount, stride, renderTarget != nullptr ? renderTarget : depthStencil, target))
+    {
+        g_profilerRestoreMisses[RESTORE_MISS_MAPPING]++;
+        return false;
+    }
+
+    g_profilerRestoresSkipped[colourCopy ? 0 : 1]++;
+    return true;
+}
+
+// The mapping of the comment above, for a draw of vertices from memory whose vertex shader passes both through:
+// TEXCOORD0 names each pixel's own place in a texture that covers `target`.
+static bool MapsOwnTexels(const uint8_t* vertices, uint32_t vertexCount, uint32_t stride, const GuestSurface* framebufferSurface,
+    const GuestSurface* target, double tolerance)
+{
     // POSITION (location 0) and TEXCOORD0 (location 4), 32-bit floats in stream 0.
-    const GuestVertexDeclaration* declaration = state.vertexDeclaration;
+    const GuestVertexDeclaration* declaration = g_pipelineState.vertexDeclaration;
     const RenderInputElement* position = nullptr;
     const RenderInputElement* texcoord = nullptr;
     for (uint32_t i = 0; i < declaration->inputElementCount; i++)
@@ -7744,18 +9703,15 @@ static bool IsIdentityRestore(const uint8_t* vertices, uint32_t vertexCount, uin
         texcoord->alignedByteOffset + 8 > stride || vertexCount == 0 || vertexCount > 64 ||
         (declaration->swappedTexcoords & 1) != 0) // Only 16-bit texture coordinates are swapped.
     {
-        g_profilerRestoreMisses[RESTORE_MISS_MAPPING]++;
         return false;
     }
 
     // Framebuffer coordinates as in GetFullScreenCoverage: the half-pixel offset of the framebuffer the draw
     // would bind (its colour attachment's size, else its depth attachment's), DXC's y negation, the viewport.
-    const GuestSurface* framebufferSurface = renderTarget != nullptr ? renderTarget : depthStencil;
     const double offsetX = 1.0f / float(framebufferSurface->width);
     const double offsetY = -1.0f / float(framebufferSurface->height);
     const double width = double(target->width);
     const double height = double(target->height);
-    constexpr double TOLERANCE = 1.0 / 64.0; // texels
 
     for (uint32_t i = 0; i < vertexCount; i++)
     {
@@ -7777,14 +9733,12 @@ static bool IsIdentityRestore(const uint8_t* vertices, uint32_t vertexCount, uin
         const double fy = double(g_viewport.y) + (1.0 - (y + offsetY)) * double(g_viewport.height) * 0.5;
 
         if (!std::isfinite(fx) || !std::isfinite(fy) || !std::isfinite(u) || !std::isfinite(v) || !(z >= 0.0 && z <= 1.0) ||
-            std::abs(u * width - fx) > TOLERANCE || std::abs(v * height - fy) > TOLERANCE)
+            std::abs(u * width - fx) > tolerance || std::abs(v * height - fy) > tolerance)
         {
-            g_profilerRestoreMisses[RESTORE_MISS_MAPPING]++;
             return false;
         }
     }
 
-    g_profilerRestoresSkipped[colourCopy ? 0 : 1]++;
     return true;
 }
 
@@ -7940,9 +9894,6 @@ static void FinishCoverageFixup()
     commandList->setScissors(RenderRect(0, 0, surface->width, surface->height));
     commandList->setGraphicsPushConstants(0, &g_coverageFixup.sourceDescriptor, 0, sizeof(uint32_t));
     commandList->drawInstanced(g_singleCopyTriangle ? 3 : 6, 1, 0, 0);
-#ifdef UNLEASHED_RECOMP_CONSTANTS_UBO
-    InvalidatePushedRootAddresses();
-#endif
 
     // The next draw goes back to the target's own framebuffer and state.
     g_dirtyStates.renderTargetAndDepthStencil = true;
@@ -7950,9 +9901,13 @@ static void FinishCoverageFixup()
     g_dirtyStates.pipelineState = true;
     g_dirtyStates.scissorRect = true;
 
-    if (g_vulkan)
+    if (g_deko3d)
     {
-        g_dirtyStates.vertexShaderConstants = true; // The push constant call invalidates vertex shader constants.
+#if defined(__SWITCH__)
+        // SwitchCopyKeepsVertexConstants (from MarathonRecomp-NX): the block uploaded last is still bound and intact.
+        if (!g_copyKeepsVertexConstants)
+#endif
+        g_dirtyStates.vertexShaderConstants = true;
         g_dirtyStates.depthBias = true;
     }
 }
@@ -7962,7 +9917,27 @@ static void ProcClear(const RenderCommand& cmd)
 {
     const auto& args = cmd.clear;
 #if defined(__SWITCH__)
+    PrepassClose(PREPASS_CLOSE_CLEAR);
+    HalfLayersClose();
     FrameLogClear(args.flags, args.color, args.z);
+    if (SceneSkipsClear(args.flags))
+        return;
+    HeldDrawsBeforeClear(args.flags);
+    if (g_sceneOnly.apart && (args.flags & D3DCLEAR_TARGET) != 0 && g_renderTarget == g_backBuffer)
+        SceneOnlyCannot("a clear of the back buffer behind the scene's copy");
+
+    // SwitchDepthRestoreAlias: a depth clear (of the whole buffer) of the target ends the alias with nothing to copy;
+    // one of the source changes it, so the target gets its copy first. A depth buffer given a copy decided at submit
+    // (SwitchSubmitTimeCopies) is rewritten entirely by it.
+    if ((args.flags & D3DCLEAR_ZBUFFER) != 0 && g_depthStencil != nullptr)
+    {
+        if (g_depthAlias.target == g_depthStencil)
+            g_depthAlias = {};
+        else if (g_depthAlias.source == g_depthStencil)
+            MaterializeDepthAlias(true);
+
+        NoteConditionalSurfaceRewrite(g_depthStencil);
+    }
 
     // Round 9 (SwitchCarryClears, SwitchSkipOverwrittenDepthClears): a waiting clear of a surface this clear
     // clears again is overwritten entirely by it and dropped; one of another surface goes out first, as only one
@@ -7979,6 +9954,9 @@ static void ProcClear(const RenderCommand& cmd)
             IssueDeferredClear();
         }
     }
+
+    if (g_temporal.live && (args.flags & D3DCLEAR_ZBUFFER) != 0)
+        g_temporal.camera.Cleared(g_depthStencil);
 
     if (g_deferredDepthClear.pending && (args.flags & D3DCLEAR_ZBUFFER) != 0 && g_depthStencil != nullptr)
     {
@@ -8058,6 +10036,9 @@ static void ProcClear(const RenderCommand& cmd)
         g_profilerDepthClearsDeferred++;
         return;
     }
+
+    if ((args.flags & D3DCLEAR_ZBUFFER) != 0)
+        SceneDepthReadsBeforeClear(g_depthStencil);
 #endif
 
     AddBarrier(g_renderTarget, RenderTextureLayout::COLOR_WRITE);
@@ -8086,6 +10067,9 @@ static void ProcClear(const RenderCommand& cmd)
             SetFramebuffer(nullptr, g_depthStencil, true);
 
         commandList->clearDepth(true, args.z);
+#if defined(__SWITCH__)
+        SceneNoteDepthCleared(g_depthStencil->texture);
+#endif
     }
 }
 
@@ -8141,6 +10125,11 @@ static void SetTexture(GuestDevice* device, uint32_t index, GuestTexture* textur
     if (isPlayStation && texture != nullptr && texture->patchedTexture != nullptr)
         texture = texture->patchedTexture.get();
 
+#if defined(__SWITCH__)
+    if (unseen_walk::g_watch) [[unlikely]]
+        UnseenWatch(&UnseenState::Device::textures, index, uint64_t(uintptr_t(texture)));
+#endif
+
     RenderCommand cmd;
     cmd.type = RenderCommandType::SetTexture;
     cmd.setTexture.index = index;
@@ -8184,6 +10173,11 @@ static void UpdateTextureSize(uint32_t index)
     const float height = descriptorIndex < TEXTURE_DESCRIPTOR_SIZE ? g_textureDescriptorSizes[descriptorIndex][1] : 1.0f;
     SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.textureSizes[index][0], width);
     SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.textureSizes[index][1], height);
+    if (index == HALF_TEXEL_SLOT)
+    {
+        SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.halfTexel[0], 0.5f / width);
+        SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.halfTexel[1], 0.5f / height);
+    }
 
 #ifdef UNLEASHED_RECOMP_SHADER_SPECIALIZATION
     UpdateGatherableSlot(index);
@@ -8272,248 +10266,11 @@ static void ProcSetScissorRect(const RenderCommand& cmd)
     SetDirtyValue<int32_t>(g_dirtyStates.scissorRect, g_scissorRect.right, args.right);
 }
 
-#ifdef UNLEASHED_RECOMP_CONSTANTS_UBO
-// A shader generated with the constant-buffer path declares set 4 whenever it reads constants; a
-// shader from an older cache reads them only through PhysicalStorageBuffer pointers. Capabilities
-// and decorations come before the first function, so the scan stops there.
-static bool SpirvReadsConstantsThroughUbo(const uint8_t* data, size_t size)
-{
-    const size_t count = size / sizeof(uint32_t);
-    if (count < 5)
-        return false;
 
-    auto word = [data](size_t index)
-        {
-            uint32_t value;
-            memcpy(&value, data + index * sizeof(uint32_t), sizeof(value));
-            return value;
-        };
-
-    if (word(0) != 0x07230203)
-        return false;
-
-    constexpr uint32_t OP_CAPABILITY = 17;
-    constexpr uint32_t OP_DECORATE = 71;
-    constexpr uint32_t OP_FUNCTION = 54;
-    constexpr uint32_t CAPABILITY_PHYSICAL_STORAGE_BUFFER_ADDRESSES = 5347;
-    constexpr uint32_t DECORATION_DESCRIPTOR_SET = 34;
-
-    bool pointers = false;
-    bool set4 = false;
-
-    for (size_t i = 5; i < count;)
-    {
-        const uint32_t instruction = word(i);
-        const uint32_t wordCount = instruction >> 16;
-        const uint32_t opcode = instruction & 0xFFFF;
-
-        if (wordCount == 0 || i + wordCount > count)
-            return false;
-
-        if (opcode == OP_FUNCTION)
-            break;
-
-        if (opcode == OP_CAPABILITY && wordCount >= 2 && word(i + 1) == CAPABILITY_PHYSICAL_STORAGE_BUFFER_ADDRESSES)
-            pointers = true;
-        else if (opcode == OP_DECORATE && wordCount >= 4 && word(i + 2) == DECORATION_DESCRIPTOR_SET && word(i + 3) == CONSTANTS_UBO_SET_INDEX)
-            set4 = true;
-
-        i += wordCount;
-    }
-
-    return set4 || !pointers;
-}
-#endif
-
-#if defined(__SWITCH__)
-// Whether a translated pixel shader can be left out of a depth-only pipeline. Without colour
-// targets its only possible effects are depth writes, sample-mask writes and kills. XenosRecomp
-// emits the alpha test as exactly one clip() in shaders that carry SPEC_CONSTANT_ALPHA_TEST, and the
-// blend skip as two discards that only a pipeline with a colour target enables (SPEC_CONSTANT_BLEND_SKIP_*);
-// allowedKills counts those. Any other kill (a Xenos kill instruction, or several exits) makes the shader
-// non-removable.
-static bool SpirvRemovableInDepthOnlyPass(const uint8_t* data, size_t size, uint32_t allowedKills)
-{
-    const size_t count = size / sizeof(uint32_t);
-    if (count < 5)
-        return false;
-
-    auto word = [data](size_t index)
-        {
-            uint32_t value;
-            memcpy(&value, data + index * sizeof(uint32_t), sizeof(value));
-            return value;
-        };
-
-    if (word(0) != 0x07230203)
-        return false;
-
-    constexpr uint32_t OP_DECORATE = 71;
-    constexpr uint32_t OP_KILL = 252;
-    constexpr uint32_t OP_TERMINATE_INVOCATION = 4416;
-    constexpr uint32_t OP_DEMOTE_TO_HELPER_INVOCATION = 5380;
-    constexpr uint32_t OP_IMAGE_WRITE = 99;
-    constexpr uint32_t OP_ATOMIC_FIRST = 227; // OpAtomicLoad..OpAtomicXor
-    constexpr uint32_t OP_ATOMIC_LAST = 242;
-    constexpr uint32_t DECORATION_BUILTIN = 11;
-    constexpr uint32_t BUILTIN_SAMPLE_MASK = 20;
-    constexpr uint32_t BUILTIN_FRAG_DEPTH = 22;
-
-    uint32_t kills = 0;
-
-    for (size_t i = 5; i < count;)
-    {
-        const uint32_t instruction = word(i);
-        const uint32_t wordCount = instruction >> 16;
-        const uint32_t opcode = instruction & 0xFFFF;
-
-        if (wordCount == 0 || i + wordCount > count)
-            return false;
-
-        if (opcode == OP_DECORATE && wordCount >= 4 && word(i + 2) == DECORATION_BUILTIN &&
-            (word(i + 3) == BUILTIN_FRAG_DEPTH || word(i + 3) == BUILTIN_SAMPLE_MASK))
-        {
-            return false;
-        }
-
-        if (opcode == OP_IMAGE_WRITE || (opcode >= OP_ATOMIC_FIRST && opcode <= OP_ATOMIC_LAST))
-            return false;
-
-        if (opcode == OP_KILL || opcode == OP_TERMINATE_INVOCATION || opcode == OP_DEMOTE_TO_HELPER_INVOCATION)
-            kills++;
-
-        i += wordCount;
-    }
-
-    return kills <= allowedKills;
-}
-
-// The locations of the stage inputs a shader reads (bit N for location N < 32). SPIR-V can only
-// read an Input variable through OpLoad, OpCopyMemory(Sized), an access chain, OpCopyObject of the
-// pointer, a function call argument or an InterpolateAt* extended instruction; the pointer is
-// looked for in exactly those operands. Returns ~0u (everything read) for anything unexpected.
-static uint32_t SpirvInputLocationsRead(const uint8_t* data, size_t size)
-{
-    const size_t count = size / sizeof(uint32_t);
-    if (count < 5)
-        return ~0u;
-
-    auto word = [data](size_t index)
-        {
-            uint32_t value;
-            memcpy(&value, data + index * sizeof(uint32_t), sizeof(value));
-            return value;
-        };
-
-    if (word(0) != 0x07230203)
-        return ~0u;
-
-    constexpr uint32_t OP_EXT_INST = 12;
-    constexpr uint32_t OP_CAPABILITY = 17;
-    constexpr uint32_t OP_FUNCTION_CALL = 57;
-    constexpr uint32_t OP_VARIABLE = 59;
-    constexpr uint32_t OP_LOAD = 61;
-    constexpr uint32_t OP_COPY_MEMORY = 63;
-    constexpr uint32_t OP_COPY_MEMORY_SIZED = 64;
-    constexpr uint32_t OP_ACCESS_CHAIN = 65;
-    constexpr uint32_t OP_IN_BOUNDS_ACCESS_CHAIN = 66;
-    constexpr uint32_t OP_PTR_ACCESS_CHAIN = 67;
-    constexpr uint32_t OP_DECORATE = 71;
-    constexpr uint32_t OP_COPY_OBJECT = 83;
-    constexpr uint32_t OP_IN_BOUNDS_PTR_ACCESS_CHAIN = 70;
-    constexpr uint32_t CAPABILITY_VARIABLE_POINTERS_STORAGE_BUFFER = 4441;
-    constexpr uint32_t CAPABILITY_VARIABLE_POINTERS = 4442;
-    constexpr uint32_t DECORATION_LOCATION = 30;
-    constexpr uint32_t STORAGE_CLASS_INPUT = 1;
-
-    ankerl::unordered_dense::map<uint32_t, uint32_t> locations; // variable id -> location
-    ankerl::unordered_dense::set<uint32_t> inputs;
-    uint32_t read = 0;
-
-    // Declarations come first; with variable pointers an input pointer could flow anywhere.
-    for (size_t i = 5; i < count;)
-    {
-        const uint32_t instruction = word(i);
-        const uint32_t wordCount = instruction >> 16;
-        const uint32_t opcode = instruction & 0xFFFF;
-
-        if (wordCount == 0 || i + wordCount > count)
-            return ~0u;
-
-        if (opcode == OP_CAPABILITY && wordCount >= 2 &&
-            (word(i + 1) == CAPABILITY_VARIABLE_POINTERS || word(i + 1) == CAPABILITY_VARIABLE_POINTERS_STORAGE_BUFFER))
-        {
-            return ~0u;
-        }
-        else if (opcode == OP_DECORATE && wordCount >= 4 && word(i + 2) == DECORATION_LOCATION)
-        {
-            locations[word(i + 1)] = word(i + 3);
-        }
-        else if (opcode == OP_VARIABLE && wordCount >= 4 && word(i + 3) == STORAGE_CLASS_INPUT)
-        {
-            inputs.insert(word(i + 2));
-        }
-
-        i += wordCount;
-    }
-
-    auto markRead = [&](uint32_t id)
-        {
-            if (!inputs.contains(id))
-                return;
-
-            auto findResult = locations.find(id);
-            if (findResult == locations.end())
-                return; // A built-in (position, front face...), not an interpolator.
-
-            read |= findResult->second < 32 ? (1u << findResult->second) : 0u;
-        };
-
-    for (size_t i = 5; i < count;)
-    {
-        const uint32_t instruction = word(i);
-        const uint32_t wordCount = instruction >> 16;
-        const uint32_t opcode = instruction & 0xFFFF;
-
-        switch (opcode)
-        {
-        case OP_LOAD:
-        case OP_ACCESS_CHAIN:
-        case OP_IN_BOUNDS_ACCESS_CHAIN:
-        case OP_PTR_ACCESS_CHAIN:
-        case OP_IN_BOUNDS_PTR_ACCESS_CHAIN:
-        case OP_COPY_OBJECT:
-            if (wordCount >= 4)
-                markRead(word(i + 3));
-            break;
-
-        case OP_COPY_MEMORY:
-        case OP_COPY_MEMORY_SIZED:
-            if (wordCount >= 3)
-                markRead(word(i + 2));
-            break;
-
-        case OP_FUNCTION_CALL:
-            for (size_t j = 4; j < wordCount; j++)
-                markRead(word(i + j));
-            break;
-
-        case OP_EXT_INST:
-            for (size_t j = 5; j < wordCount; j++)
-                markRead(word(i + j));
-            break;
-        }
-
-        i += wordCount;
-    }
-
-    return read;
-}
-#endif
 
 static RenderShader* GetOrLinkShader(GuestShader* guestShader, uint32_t specConstants)
 {
-    if (g_vulkan ||
+    if (g_deko3d ||
         guestShader->shaderCacheEntry == nullptr || 
         guestShader->shaderCacheEntry->specConstantsMask == 0)
     {
@@ -8523,46 +10280,29 @@ static RenderShader* GetOrLinkShader(GuestShader* guestShader, uint32_t specCons
         {
             assert(guestShader->shaderCacheEntry != nullptr);
 
-            if (g_vulkan)
-            {
-                auto compressedSpirvData = g_shaderCache.get() + guestShader->shaderCacheEntry->spirvOffset;
-
-                std::vector<uint8_t> decoded(smolv::GetDecodedBufferSize(compressedSpirvData, guestShader->shaderCacheEntry->spirvSize));
-                bool result = smolv::Decode(compressedSpirvData, guestShader->shaderCacheEntry->spirvSize, decoded.data(), decoded.size());
-                assert(result);
-
-                guestShader->shader = g_device->createShader(decoded.data(), decoded.size(), "main", RenderShaderFormat::SPIRV);
-
-#ifdef UNLEASHED_RECOMP_CONSTANTS_UBO
-                guestShader->constantsThroughUbo.store(SpirvReadsConstantsThroughUbo(decoded.data(), decoded.size()), std::memory_order_release);
-#endif
 #if defined(__SWITCH__)
-                if (guestShader->type == ResourceType::PixelShader)
-                {
-                    const uint32_t specConstantsMask = guestShader->shaderCacheEntry->specConstantsMask;
-                    const uint32_t allowedKills = ((specConstantsMask & SPEC_CONSTANT_ALPHA_TEST) != 0 ? 1 : 0) +
-                        ((specConstantsMask & SPEC_CONSTANT_BLEND_SKIP_ALPHA) != 0 ? 2 : 0);
-                    // A Xenos kill instruction is never removable, whatever DXC made of the discards.
-                    const bool hasKill = (guestShader->shaderCacheEntry->flags & SHADER_FLAG_PIXEL_KILL) != 0;
-                    guestShader->removableInDepthOnlyPass.store(
-                        Config::SwitchDepthOnlyWithoutPixelShader && !hasKill && SpirvRemovableInDepthOnlyPass(decoded.data(), decoded.size(), allowedKills),
-                        std::memory_order_release);
-                    guestShader->inputLocationsRead.store(SpirvInputLocationsRead(decoded.data(), decoded.size()), std::memory_order_release);
-                }
-
-                if (g_drawProfilerEnabled && _mesa_blake3_compute != nullptr)
-                {
-                    uint8_t blake3[32];
-                    _mesa_blake3_compute(decoded.data(), decoded.size(), blake3);
-                    guestShader->spirvBlake3 = (uint32_t(blake3[0]) << 24) | (uint32_t(blake3[1]) << 16) | (uint32_t(blake3[2]) << 8) | blake3[3];
-                }
-#endif
-            }
-            else
+            deko3d_port::ShaderFacts facts;
+            guestShader->shader = deko3d_port::CreateGameShader(g_device.get(), guestShader->shaderCacheEntry->hash, facts);
+            std::copy_n(facts.constantBits, std::size(guestShader->constantBits), guestShader->constantBits);
+            guestShader->vertexInputs.store(facts.vertexInputs, std::memory_order_release);
+            if (guestShader->type == ResourceType::PixelShader)
             {
-                guestShader->shader = g_device->createShader(g_shaderCache.get() + guestShader->shaderCacheEntry->dxilOffset, 
-                    guestShader->shaderCacheEntry->dxilSize, "main", RenderShaderFormat::DXIL);
+                // From what the packer read out of the shader. A Xenos kill instruction is never removable, whatever the
+                // compiler made of the discards.
+                const uint32_t specConstantsMask = guestShader->shaderCacheEntry->specConstantsMask;
+                const uint32_t allowedKills = ((specConstantsMask & SPEC_CONSTANT_ALPHA_TEST) != 0 ? 1 : 0) +
+                    ((specConstantsMask & SPEC_CONSTANT_BLEND_SKIP_ALPHA) != 0 ? 2 : 0);
+                const bool hasKill = (guestShader->shaderCacheEntry->flags & SHADER_FLAG_PIXEL_KILL) != 0;
+                guestShader->removableInDepthOnlyPass.store(
+                    Config::SwitchDepthOnlyWithoutPixelShader && !hasKill && !facts.writesDepthOrMemory && facts.kills <= allowedKills,
+                    std::memory_order_release);
+                for (size_t i = 0; i < std::size(facts.inputComponentsRead); i++)
+                    guestShader->inputComponentsRead[i].store(facts.inputComponentsRead[i], std::memory_order_release);
             }
+#else
+            guestShader->shader = g_device->createShader(g_shaderCache.get() + guestShader->shaderCacheEntry->dxilOffset, 
+                guestShader->shaderCacheEntry->dxilSize, "main", RenderShaderFormat::DXIL);
+#endif
         }
 
         return guestShader->shader.get();
@@ -8812,13 +10552,9 @@ static void SanitizePipelineState(PipelineState& pipelineState)
 #endif
     pipelineState.specConstants &= specConstantsMask;
 
-#ifdef UNLEASHED_RECOMP_CONSTANTS_UBO
-    // Applied after masking on purpose: the bit is not in any shader's mask (that would change
-    // D3D12/DXIL linking), and every pipeline path (render thread, async, precompiled list)
-    // goes through here, so their hashes stay consistent.
-    pipelineState.specConstants |= g_constantsUboSpecBit;
-#endif
 #if defined(__SWITCH__) && defined(SPEC_CONSTANT_TEXTURE_SIZE)
+    // Applied after masking on purpose: the bits are not in any shader's mask, and every pipeline path (render
+    // thread, async, precompiled list) goes through here, so their hashes stay consistent.
     pipelineState.specConstants |= g_textureSizeSpecBits;
 #endif
 #ifdef UNLEASHED_RECOMP_SHADER_SPECIALIZATION
@@ -8826,8 +10562,6 @@ static void SanitizePipelineState(PipelineState& pipelineState)
     // the shaders that use them but never in the state before masking: the render thread adds them to
     // a copy of the sanitized state (CreateGraphicsPipelineInRenderThread).
     pipelineState.specConstants |= g_shadowGatherSpecBits;
-    if (g_relativeFromMemory && (specConstantsMask & SPEC_CONSTANT_RELATIVE_FROM_MEMORY) != 0)
-        pipelineState.specConstants |= SPEC_CONSTANT_RELATIVE_FROM_MEMORY;
 #endif
 }
 
@@ -8840,7 +10574,8 @@ static void SanitizePipelineState(PipelineState& pipelineState)
 static RenderPipeline* GetSpecializedPipeline(const PipelineState& pipelineState);
 #endif
 
-static std::unique_ptr<RenderPipeline> CreateGraphicsPipeline(const PipelineState& pipelineState)
+// `depthPrepass` (SwitchDepthPrepass): the same draw into the depth buffer alone, with the very vertex shader the pipeline has without it.
+static std::unique_ptr<RenderPipeline> CreateGraphicsPipeline(const PipelineState& pipelineState, bool depthPrepass = false)
 {
 #ifdef ASYNC_PSO_DEBUG
     ++g_pipelinesCurrentlyCompiling;
@@ -8872,6 +10607,29 @@ static std::unique_ptr<RenderPipeline> CreateGraphicsPipeline(const PipelineStat
     desc.depthTargetFormat = pipelineState.depthStencilFormat;
 
 #if defined(__SWITCH__)
+    // [Switch] SwitchLsfgSceneOnly: the game's colours; the alpha times what the draw leaves of what is below it.
+    if (pipelineState.interfaceLayer != 0)
+    {
+        auto& blend = desc.renderTargetBlend[0];
+        if (!blend.blendEnabled)
+        {
+            blend.blendEnabled = true;
+            blend.srcBlend = RenderBlend::ONE;
+            blend.dstBlend = RenderBlend::ZERO;
+            blend.blendOp = RenderBlendOperation::ADD;
+        }
+        blend.srcBlendAlpha = RenderBlend::ZERO;
+        blend.blendOpAlpha = RenderBlendOperation::ADD;
+        switch (InterfaceLayer(pipelineState.interfaceLayer))
+        {
+        case InterfaceLayer::LeavesOneMinusAlpha: blend.dstBlendAlpha = RenderBlend::INV_SRC_ALPHA; break;
+        case InterfaceLayer::LeavesAlpha: blend.dstBlendAlpha = RenderBlend::SRC_ALPHA; break;
+        case InterfaceLayer::LeavesAll: blend.dstBlendAlpha = RenderBlend::ONE; break;
+        default: blend.dstBlendAlpha = RenderBlend::ZERO; break;
+        }
+        blend.renderTargetWriteMask |= uint8_t(RenderColorWriteEnable::ALPHA);
+    }
+
     // [Switch] SwitchCoverageHandOver: the same draw, marking every pixel it writes with the hand-over's
     // reference in an 8-bit stencil buffer of its own (the pass has no depth buffer; the colour output is
     // untouched).
@@ -8904,6 +10662,10 @@ static std::unique_ptr<RenderPipeline> CreateGraphicsPipeline(const PipelineStat
     {
         desc.pixelShader = nullptr;
     }
+
+    // SwitchDepthPrepassLeanVertices: as a pipeline without a pixel shader, whose vertex shader writes the position alone.
+    if (depthPrepass && PrepassLeanShader(pipelineState.vertexShader))
+        desc.pixelShader = nullptr;
 #endif
     desc.multisampling.sampleCount = pipelineState.sampleCount;
     desc.alphaToCoverageEnabled = pipelineState.enableAlphaToCoverage;
@@ -8920,22 +10682,21 @@ static std::unique_ptr<RenderPipeline> CreateGraphicsPipeline(const PipelineStat
 
 #ifdef UNLEASHED_RECOMP_SHADER_SPECIALIZATION
     // Vertex outputs that nothing reads: all but the position without a pixel shader, otherwise every
-    // component of the locations the pixel shader never loads. The translated vertex shader writes 0 to
-    // them instead of computing them (shader_common.h); the driver also drops single components the
-    // pixel shader leaves unread (NVK_LINK_VARYINGS). Derived from the shaders and the pipeline state
+    // component that no variant of the pixel shader loads (tools/deko3d/pack_shaders.py, input_components). The
+    // vertex shader neither computes nor exports them (port_passes.py, vsdrop). Derived from the shaders and the pipeline state
     // alone, which the pipeline key covers. The hand-written shaders have no cache entry and keep all.
     if (g_trimVertexOutputs && pipelineState.vertexShader->shaderCacheEntry != nullptr)
     {
-        uint32_t read = ~0u;
-        if (desc.pixelShader == nullptr)
-            read = 0;
-        else if (pipelineState.pixelShader->shaderCacheEntry != nullptr)
-            read = pipelineState.pixelShader->inputLocationsRead.load(std::memory_order_acquire);
-
-        for (uint32_t location = 0; location < SPEC_CONSTANT_UNUSED_OUTPUT_COMPONENT_COUNT / 4; location++)
+        for (uint32_t i = 0; i < 3; i++)
         {
-            if ((read & (1u << location)) == 0)
-                specConstants[1 + location / 8].value |= 0xFu << ((location % 8) * 4);
+            uint32_t read = ~0u;
+            if (desc.pixelShader == nullptr)
+                read = 0;
+            else if (pipelineState.pixelShader->shaderCacheEntry != nullptr)
+                read = pipelineState.pixelShader->inputComponentsRead[i].load(std::memory_order_acquire);
+
+            const uint32_t components = std::min(SPEC_CONSTANT_UNUSED_OUTPUT_COMPONENT_COUNT - i * 32, 32u);
+            specConstants[1 + i].value = ~read & (~0u >> (32 - components));
         }
 
         specConstantCount = 4;
@@ -8970,11 +10731,39 @@ static std::unique_ptr<RenderPipeline> CreateGraphicsPipeline(const PipelineStat
     }
 #endif
 
+#if defined(__SWITCH__)
+    // [deko3d] Constant 0 for the vertex shader, 4 for the pixel shader, each value with the bits its shader tests.
+    // The hand-written shaders have no specialization constants.
+    RenderSpecConstant stageConstants[6];
+    for (uint32_t i = 0; i < 4; i++)
+    {
+        stageConstants[i].index = i;
+        stageConstants[i].value = specConstants[i].value & pipelineState.vertexShader->constantBits[i];
+    }
+    stageConstants[4].index = deko3d_port::PIXEL_SPEC_CONSTANT;
+    stageConstants[4].value = desc.pixelShader != nullptr ? specConstants[0].value & pipelineState.pixelShader->constantBits[0] : 0;
+    // SwitchDeko3DEarlyZ. A shader that discards normally runs before the depth test. With no depth or stencil written the
+    // discard has nothing to undo there, and nothing counts samples, so testing first gives the same pixels and skips
+    // the hidden ones.
+    stageConstants[5].index = deko3d_port::EARLY_Z_CONSTANT;
+    stageConstants[5].value = Config::SwitchDeko3DEarlyZ && desc.depthEnabled && !desc.depthWriteEnabled && !desc.stencilEnabled &&
+        desc.depthTargetFormat != RenderFormat::UNKNOWN;
+    // SwitchEarlyDepthShaders: and for the listed shaders of draws that write depth.
+    if (scene_rules::EarlyDepthDraw(SceneEarlyDepthListed(pipelineState.pixelShader), desc.depthEnabled &&
+        desc.depthTargetFormat != RenderFormat::UNKNOWN, desc.depthWriteEnabled, pipelineState.enableAlphaToCoverage ||
+        (pipelineState.specConstants & (SPEC_CONSTANT_ALPHA_TEST | SPEC_CONSTANT_ALPHA_TO_COVERAGE)) != 0, desc.stencilEnabled))
+    {
+        stageConstants[5].value = 1;
+    }
+    desc.specConstants = stageConstants;
+    desc.specConstantsCount = std::size(stageConstants);
+#else
     if (specConstants[0].value != 0 || specConstantCount > 1)
     {
         desc.specConstants = specConstants;
         desc.specConstantsCount = specConstantCount;
     }
+#endif
     
     RenderInputSlot inputSlots[16]{};
     uint32_t inputSlotIndices[16]{};
@@ -9001,7 +10790,22 @@ static std::unique_ptr<RenderPipeline> CreateGraphicsPipeline(const PipelineStat
     desc.inputSlots = inputSlots;
     desc.inputSlotsCount = inputSlotCount;
     
+#if defined(__SWITCH__)
+    if (depthPrepass)
+    {
+        // Every specialization constant above is the colour pipeline's; plume picks the vertex shader's variant by the pixel shader and
+        // then leaves that stage out.
+        desc.renderTargetCount = 0;
+        desc.renderTargetFormat[0] = RenderFormat::UNKNOWN;
+        desc.alphaToCoverageEnabled = false;
+        plume::Deko3DLeavePixelStageOut(true);
+    }
+#endif
     auto pipeline = g_device->createGraphicsPipeline(desc);
+#if defined(__SWITCH__)
+    if (depthPrepass)
+        plume::Deko3DLeavePixelStageOut(false);
+#endif
 
 #ifdef ASYNC_PSO_DEBUG
     --g_pipelinesCurrentlyCompiling;
@@ -9014,7 +10818,7 @@ static std::unique_ptr<RenderPipeline> CreateGraphicsPipeline(const PipelineStat
 // [Switch] SwitchPipelineLookupCache. The render thread looks up the pipeline of every state it binds: it
 // sanitizes a copy, hashes it, looks it up (and its specialized variants). Draws come back to the same few
 // states, so the last results are kept, keyed by the raw state and the rest of what the lookup reads (the
-// skinning boolean and the gatherable slots, SpecializationBits). Storing any pipeline in g_pipelines
+// skinning boolean, the gatherable slots and the black lights, SpecializationBits). Storing any pipeline in g_pipelines
 // (ProcAddPipeline, a creation here) starts a new generation: results found before are not used again.
 // Shaders and vertex declarations are kept for good once created (CreateShader), as g_pipelines' keys need.
 struct PipelineLookupEntry
@@ -9022,6 +10826,7 @@ struct PipelineLookupEntry
     PipelineState state;
     uint32_t booleans = 0;
     uint32_t gatherableSlots = 0;
+    uint32_t darkLightBits = 0;
     uint32_t generation = 0;
     RenderPipeline* pipeline = nullptr;
 };
@@ -9034,7 +10839,8 @@ static PipelineLookupEntry& PipelineLookupSlot(const PipelineState& state)
     uint64_t key = reinterpret_cast<uintptr_t>(state.vertexShader) ^ (reinterpret_cast<uintptr_t>(state.pixelShader) >> 3) ^
         (uint64_t(state.specConstants) << 32) ^ (uint64_t(state.colorWriteEnable) << 24) ^ (uint64_t(state.srcBlend) << 40) ^
         (uint64_t(state.destBlend) << 44) ^ (uint64_t(state.alphaBlendEnable) << 48) ^ (uint64_t(state.zEnable) << 49) ^
-        (uint64_t(state.zWriteEnable) << 50) ^ (uint64_t(state.cullMode) << 52) ^ (uint64_t(state.renderTargetFormat) << 56);
+        (uint64_t(state.zWriteEnable) << 50) ^ (uint64_t(state.cullMode) << 52) ^ (uint64_t(state.renderTargetFormat) << 56) ^
+        (uint64_t(g_darkLightBits) << 4);
     key *= 0x9E3779B97F4A7C15ull;
     return g_pipelineLookups[key >> (64 - 6)];
 }
@@ -9050,7 +10856,7 @@ static RenderPipeline* CreateGraphicsPipelineInRenderThread(const PipelineState&
         auto& entry = PipelineLookupSlot(pipelineState);
         const uint32_t booleans = g_sharedConstants.booleans & 0x1;
         if (entry.generation == g_pipelineGeneration && entry.booleans == booleans &&
-            entry.gatherableSlots == g_sharedConstants.gatherableSlots && memcmp(&entry.state, &pipelineState, sizeof(PipelineState)) == 0)
+            entry.gatherableSlots == g_sharedConstants.gatherableSlots && entry.darkLightBits == g_darkLightBits && memcmp(&entry.state, &pipelineState, sizeof(PipelineState)) == 0)
         {
             g_profilerPipelineCacheHits++;
             return entry.pipeline;
@@ -9060,6 +10866,7 @@ static RenderPipeline* CreateGraphicsPipelineInRenderThread(const PipelineState&
         entry.state = pipelineState;
         entry.booleans = booleans;
         entry.gatherableSlots = g_sharedConstants.gatherableSlots;
+        entry.darkLightBits = g_darkLightBits;
         entry.generation = g_pipelineGeneration;
         entry.pipeline = pipeline;
         return pipeline;
@@ -9082,7 +10889,16 @@ static RenderPipeline* FindOrCreateGraphicsPipeline(PipelineState pipelineState)
     auto& pipeline = g_pipelines[hash];
     if (pipeline == nullptr)
     {
+#if defined(__SWITCH__)
+        const auto createStart = std::chrono::steady_clock::now();
         pipeline = CreateGraphicsPipeline(pipelineState);
+        const double createMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - createStart).count();
+        g_profilerRenderThreadPipelines++;
+        g_profilerRenderThreadPipelineMs += createMs;
+        g_profilerRenderThreadPipelineLongestMs = std::max(g_profilerRenderThreadPipelineLongestMs, createMs);
+#else
+        pipeline = CreateGraphicsPipeline(pipelineState);
+#endif
 #if defined(__SWITCH__)
         g_pipelineGeneration++;
 #endif
@@ -9285,13 +11101,13 @@ static void EnqueueShaderConstants(LocalRenderCommandQueue& queue, RenderCommand
             cmd.type = type;
             if (type == RenderCommandType::SetVertexShaderConstants)
             {
-                cmd.setVertexShaderConstants.memory = g_intermediaryUploadAllocator.allocate(&constants[index], size);
+                cmd.setVertexShaderConstants.memory = CurrentIntermediaryUploadAllocator().allocate(&constants[index], size);
                 cmd.setVertexShaderConstants.index = index;
                 cmd.setVertexShaderConstants.size = size;
             }
             else
             {
-                cmd.setPixelShaderConstants.memory = g_intermediaryUploadAllocator.allocate(&constants[index], size);
+                cmd.setPixelShaderConstants.memory = CurrentIntermediaryUploadAllocator().allocate(&constants[index], size);
                 cmd.setPixelShaderConstants.index = index;
                 cmd.setPixelShaderConstants.size = size;
             }
@@ -9439,7 +11255,7 @@ static void FlushRenderStateForMainThread(GuestDevice* device, LocalRenderComman
 
         auto& cmd = queue.enqueue();
         cmd.type = RenderCommandType::SetVertexShaderConstants;
-        cmd.setVertexShaderConstants.memory = g_intermediaryUploadAllocator.allocate(&device->vertexShaderFloatConstants[index], size);
+        cmd.setVertexShaderConstants.memory = CurrentIntermediaryUploadAllocator().allocate(&device->vertexShaderFloatConstants[index], size);
         cmd.setVertexShaderConstants.index = index;
         cmd.setVertexShaderConstants.size = size;
 
@@ -9457,7 +11273,7 @@ static void FlushRenderStateForMainThread(GuestDevice* device, LocalRenderComman
 
         auto& cmd = queue.enqueue();
         cmd.type = RenderCommandType::SetPixelShaderConstants;
-        cmd.setPixelShaderConstants.memory = g_intermediaryUploadAllocator.allocate(&device->pixelShaderFloatConstants[index], size);
+        cmd.setPixelShaderConstants.memory = CurrentIntermediaryUploadAllocator().allocate(&device->pixelShaderFloatConstants[index], size);
         cmd.setPixelShaderConstants.index = index;
         cmd.setPixelShaderConstants.size = size;
 
@@ -9578,7 +11394,7 @@ static void ProcSetSamplerState(const RenderCommand& cmd)
             g_samplerDescriptorSet->setSampler(descriptorIndex - 1, sampler.get());
         }
 
-        SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.samplerIndices[args.index], descriptorIndex - 1);
+        SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.samplerIndices[args.index], (descriptorIndex - 1) << SAMPLER_WORD_SHIFT);
 
 #ifdef UNLEASHED_RECOMP_SHADER_SPECIALIZATION
         UpdateGatherableSlot(args.index);
@@ -9610,6 +11426,21 @@ static bool StoreSwappedConstants(uint32_t* destination, const uint32_t* source,
     return difference != 0;
 }
 
+#if defined(__SWITCH__)
+// The same, and which of the 64-byte groups changed (bit 0: the first; SwitchDeko3DConstantGroups). The words come in whole groups; if they
+// ever do not, all of them count as changed.
+static uint64_t StoreSwappedGroups(uint32_t* destination, const uint32_t* source, uint32_t index, uint32_t count)
+{
+    if (((index | count) & 15) != 0 || count > 1024)
+        return StoreSwappedConstants(destination, source, count) ? ~0ull : 0;
+
+    uint64_t groups = 0;
+    for (uint32_t i = 0; i < count; i += 16)
+        groups |= uint64_t(StoreSwappedConstants(destination + i, source + i, 16)) << (i / 16);
+    return groups;
+}
+#endif
+
 static void ProcSetVertexShaderConstants(const RenderCommand& cmd)
 {
     auto& args = cmd.setVertexShaderConstants;
@@ -9617,9 +11448,19 @@ static void ProcSetVertexShaderConstants(const RenderCommand& cmd)
 
     // The game often sets constants to the values they already have. Only a real change needs
     // the 4 KB block to be uploaded again (and set 4 to be rebound).
+#if defined(__SWITCH__)
+    if (const uint64_t groups = StoreSwappedGroups(&g_vertexShaderConstants[args.index], reinterpret_cast<const uint32_t*>(args.memory),
+        args.index, args.size / sizeof(uint32_t)); groups != 0)
+#else
     if (StoreSwappedConstants(&g_vertexShaderConstants[args.index], reinterpret_cast<const uint32_t*>(args.memory),
         args.size / sizeof(uint32_t)))
+#endif
     {
+#if defined(__SWITCH__)
+        g_pushedConstants.ChangedGroups(0, args.index, args.size / sizeof(uint32_t), groups);
+        if (g_prepassOpen)
+            g_prepassConstants.ChangedGroups(0, args.index, args.size / sizeof(uint32_t), groups);
+#endif
         g_dirtyStates.vertexShaderConstants = true;
     }
 }
@@ -9629,9 +11470,17 @@ static void ProcSetPixelShaderConstants(const RenderCommand& cmd)
     auto& args = cmd.setPixelShaderConstants;
     assert((args.index * sizeof(uint32_t) + args.size) <= sizeof(g_pixelShaderConstants));
 
+#if defined(__SWITCH__)
+    if (const uint64_t groups = StoreSwappedGroups(&g_pixelShaderConstants[args.index], reinterpret_cast<const uint32_t*>(args.memory),
+        args.index, args.size / sizeof(uint32_t)); groups != 0)
+#else
     if (StoreSwappedConstants(&g_pixelShaderConstants[args.index], reinterpret_cast<const uint32_t*>(args.memory),
         args.size / sizeof(uint32_t)))
+#endif
     {
+#if defined(__SWITCH__)
+        g_pushedConstants.ChangedGroups(1, args.index, args.size / sizeof(uint32_t), groups);
+#endif
         g_dirtyStates.pixelShaderConstants = true;
     }
 }
@@ -9673,8 +11522,10 @@ static bool CanLeaveDepthResolvesPending(const GuestSurface* surface)
 {
     // Round 9: a depth buffer SwitchEagerDepthTransitions made ready for sampling goes back to being an
     // attachment (the draw's barrier); while no slot holds one of its textures that changes nothing they read.
-    const bool attachment = surface->layout == RenderTextureLayout::DEPTH_WRITE ||
-        (g_eagerDepthTransitions && surface->layout == RenderTextureLayout::SHADER_READ);
+    // (Round 15: DEPTH_READ too, the layout a read-only draw leaves it in: SwitchReadOnlyDepthSampling,
+    // SwitchSampledSlotResolves, SwitchDepthRestoreAlias.)
+    const bool attachment = surface->layout == RenderTextureLayout::DEPTH_WRITE || surface->layout == RenderTextureLayout::DEPTH_READ ||
+        ((g_eagerDepthTransitions || g_scene.depthReadsBeforeClears) && surface->layout == RenderTextureLayout::SHADER_READ);
     if (surface->sampleCount != RenderSampleCount::COUNT_1 || !attachment)
         return false;
 
@@ -9684,6 +11535,65 @@ static bool CanLeaveDepthResolvesPending(const GuestSurface* surface)
         {
             if (g_textures[i] == texture)
                 return false;
+        }
+    }
+
+    return true;
+}
+
+// [Switch] Round 15, SwitchSampledSlotResolves. A draw that only tests its depth buffer while slots hold some of that
+// buffer's pending textures, none of them a slot the draw's shaders can sample (the translator's sampler masks; every
+// slot for the port's own shaders): the copy waits, and the buffer is attached read-only (DEPTH_READ), a layout in which
+// those slots' later draws can still sample it (CanLeaveDepthResolvesPending leaves it waiting only when no slot holds
+// one, since it keeps the buffer writable). The draw reads nothing through those slots and leaves the buffer as it is,
+// so the copy, made later, holds the same texels.
+static bool PendingTexturesBoundButUnsampled(const GuestSurface* surface)
+{
+    if (surface->sampleCount != RenderSampleCount::COUNT_1 || surface->format != RenderFormat::D32_FLOAT)
+        return false;
+
+    const uint32_t slotsRead = TextureSlotsRead(g_pipelineState.vertexShader) | TextureSlotsRead(g_pipelineState.pixelShader);
+    bool bound = false;
+    for (const auto texture : surface->destinationTextures)
+    {
+        for (uint32_t i = 0; i < std::size(g_textures); i++)
+        {
+            if (g_textures[i] == texture)
+            {
+                if ((slotsRead & (1u << i)) != 0)
+                    return false;
+
+                bound = true;
+            }
+        }
+    }
+
+    return bound;
+}
+
+// [Switch] Round 15, SwitchReadOnlyDepthSampling (from MarathonRecomp-NX). A draw that tests its depth buffer without
+// writing it (this port's depth buffers are D32, without stencil) while a slot samples one of that buffer's pending
+// resolves: the buffer is attached read-only (DEPTH_READ, where sampling is allowed too) and the slot keeps sampling
+// the buffer itself, as it does while the resolve waits, instead of the copy being made first. The texels sampled are
+// the buffer's, which the copy would have held: nothing changes the buffer before its copy is made (a draw writing
+// depth, a clear or a resolve of it makes the copy first). The depth test reads the same values. Only for textures
+// whose own view would give what the buffer's plain view gives: one level, the same format and size, an identity
+// component mapping, single sample.
+static bool CanSampleDepthReadOnly(const GuestSurface* surface)
+{
+    if (surface->sampleCount != RenderSampleCount::COUNT_1 || surface->format != RenderFormat::D32_FLOAT)
+        return false;
+
+    for (const auto texture : surface->destinationTextures)
+    {
+        const RenderComponentMapping& mapping = texture->viewDesc.componentMapping;
+        if (!texture->handOverCapable || texture->format != surface->format || texture->width != surface->width ||
+            texture->height != surface->height || texture->patchedTexture != nullptr ||
+            texture->recreatedCubeMapTexture != nullptr || mapping.r != RenderSwizzle::IDENTITY ||
+            mapping.g != RenderSwizzle::IDENTITY || mapping.b != RenderSwizzle::IDENTITY ||
+            mapping.a != RenderSwizzle::IDENTITY)
+        {
+            return false;
         }
     }
 
@@ -9717,12 +11627,54 @@ static bool PipelineHasNoPixelStage(const PipelineState& state)
 }
 #endif
 
+#if defined(__SWITCH__)
+#include <gpu/scene_passes.inl>
+#include <gpu/lean_streams.inl>
+#include <gpu/scene_only.inl>
+#include <gpu/draw_state_check.inl>
+#include <gpu/draw_bounds.inl>
+#include <gpu/unseen_walk.inl>
+#include <gpu/half_layers.inl>
+#endif
+
 static void FlushRenderStateForRenderThread()
 {
     auto renderTarget = g_pipelineState.colorWriteEnable ? g_renderTarget : nullptr;
     auto depthStencil = g_pipelineState.zEnable ? g_depthStencil : nullptr;
 
 #if defined(__SWITCH__)
+    DrawStateBeforeFlush();
+    ToneMapBeforeDraw(renderTarget, depthStencil); // (Before the other: it draws into the same target.)
+    LastCopyBeforeDraw(renderTarget, depthStencil);
+    if (g_sceneOnly.apart)
+        SceneOnlyBeforeDraw(renderTarget);
+
+    // SwitchDepthRestoreAlias: a draw that writes the source's depth changes it, one that writes the target's needs
+    // the target's own values: the copy first. One that only tests the target is tested against the source.
+    bool aliasedDepth = false;
+    if (g_depthAlias.target != nullptr && depthStencil != nullptr)
+    {
+        if (depthStencil == g_depthAlias.source && g_pipelineState.zWriteEnable)
+        {
+            MaterializeDepthAlias(true);
+        }
+        else if (depthStencil == g_depthAlias.target)
+        {
+            if (g_pipelineState.zWriteEnable)
+            {
+                MaterializeDepthAlias(false);
+            }
+            else
+            {
+                depthStencil = g_depthAlias.source;
+                aliasedDepth = true;
+            }
+        }
+    }
+
+    // SwitchSubmitTimeCopies: a depth buffer given a copy decided at submit is used by this draw.
+    NoteConditionalSurfaceUse(depthStencil);
+
     if (g_deferredClear.pending)
         ResolveDeferredClear(renderTarget, depthStencil);
 
@@ -9744,26 +11696,59 @@ static void FlushRenderStateForRenderThread()
         {
             g_profilerDepthClearsSkipped++;
         }
+        else if (!sameSize)
+        {
+            // The pass would clear only what both targets have in common.
+            depthClearEdges.count = 0;
+            IssueDeferredDepthClear();
+        }
         else
         {
             depthClearNow = true;
             depthClearEdges.count = 0;
+            SceneDepthReadsBeforeClear(depthStencil); // Its barriers go out with the draw's, before the clear.
         }
     }
 
     g_resolveCopyTrigger = PASS_PROFILER_COPIES_BEFORE_DRAW;
 
     // SwitchSkipDeadCopies: the pending resolves nothing will read are dropped before any copy or hand-over.
-    DropDeadPendingResolves(renderTarget);
+    DropDeadPendingResolves(renderTarget, g_currentDrawVertices.data != nullptr);
 
     if (renderTarget != nullptr && !renderTarget->destinationTextures.empty())
         TryCoverageHandOver(renderTarget, depthStencil);
 
     auto depthToResolve = depthStencil;
-    if (g_lazyResolves && depthToResolve != nullptr && !depthToResolve->destinationTextures.empty() &&
+    g_depthReadOnly = false;
+    if (aliasedDepth)
+    {
+        // SwitchDepthRestoreAlias: the source, read-only (its pending resolves stay; sampling them is allowed).
+        depthToResolve = nullptr;
+        g_depthReadOnly = true;
+        g_profilerDepthAliasDraws++;
+    }
+    else if (g_lazyResolves && depthToResolve != nullptr && !depthToResolve->destinationTextures.empty() &&
         !g_pipelineState.zWriteEnable && CanLeaveDepthResolvesPending(depthToResolve))
     {
         depthToResolve = nullptr;
+    }
+    else if (g_sampledSlotResolves && g_lazyResolves && depthToResolve != nullptr && !depthToResolve->destinationTextures.empty() &&
+        !g_pipelineState.zWriteEnable && !depthClearNow && depthClearEdges.count == 0 && !g_coverageFixup.pending &&
+        PendingTexturesBoundButUnsampled(depthToResolve))
+    {
+        // SwitchSampledSlotResolves: read-only, its resolves left pending.
+        depthToResolve = nullptr;
+        g_depthReadOnly = true;
+        g_profilerSampledSlotDraws++;
+    }
+    else if (g_readOnlyDepthSampling && depthToResolve != nullptr && !depthToResolve->destinationTextures.empty() &&
+        !g_pipelineState.zWriteEnable && !depthClearNow && depthClearEdges.count == 0 && !g_coverageFixup.pending &&
+        CanSampleDepthReadOnly(depthToResolve))
+    {
+        // SwitchReadOnlyDepthSampling: the buffer attached read-only, its resolves left pending.
+        depthToResolve = nullptr;
+        g_depthReadOnly = true;
+        g_profilerReadOnlyDepthDraws++;
     }
 
     DropDeadPendingResolves(depthToResolve);
@@ -9827,10 +11812,16 @@ static void FlushRenderStateForRenderThread()
 
     if (depthStencil != nullptr)
         g_lastDepthSurface = depthStencil;
+
+    LastCopyAtDraw(renderTarget, depthStencil);
 #endif
 
     AddBarrier(renderTarget, RenderTextureLayout::COLOR_WRITE);
+#if defined(__SWITCH__)
+    AddBarrier(depthStencil, g_depthReadOnly ? RenderTextureLayout::DEPTH_READ : RenderTextureLayout::DEPTH_WRITE);
+#else
     AddBarrier(depthStencil, RenderTextureLayout::DEPTH_WRITE);
+#endif
 
 #if defined(__SWITCH__)
     if (!g_barrierMap.empty() && !g_dirtyStates.renderTargetAndDepthStencil && !g_coverageFixup.pending)
@@ -9845,6 +11836,7 @@ static void FlushRenderStateForRenderThread()
 #endif
     SetFramebuffer(renderTarget, depthStencil, false);
 #if defined(__SWITCH__)
+    g_depthReadOnly = false;
     FinishEdgePixels(renderTarget);
 
     // The waiting depth clear, in this pass (a coverage hand-over, whose framebuffer has no depth buffer of the
@@ -9853,15 +11845,32 @@ static void FlushRenderStateForRenderThread()
     {
         g_commandLists[g_frame]->clearDepth(true, depthClearValue, depthClearEdges.count != 0 ? depthClearEdges.rects : nullptr,
             depthClearEdges.count);
+        if (depthClearEdges.count == 0)
+            SceneNoteDepthCleared(depthStencil->texture);
+        PrepassClose(PREPASS_CLOSE_CLEAR);
     }
+    if (g_temporal.live)
+        NoteTemporalDraw();
+    if (!g_scene.halfSizeLayers.empty())
+        HalfLayersBeforeDraw(renderTarget, depthStencil);
 #endif
     FlushViewport();
+#if defined(__SWITCH__)
+    if (depthStencil != nullptr)
+        (depthStencil->texture == g_sceneZcullImage ? g_sceneCounters.depthDrawsWithZcull : g_sceneCounters.depthDrawsWithoutZcull)++;
+    if (g_scene.smallColorFormat)
+        SceneNoteColorDraw(renderTarget);
+    if (g_passProfilerEnabled)
+        SceneNoteLateDepth(renderTarget, depthStencil);
+    if (g_scene.depthPrepass)
+        PrepassBeforeDraw(renderTarget, depthStencil);
+#endif
 
     auto& commandList = g_commandLists[g_frame];
 
     // D3D12 resets depth bias values to the pipeline values, even if they are dynamic.
     // We can reduce unnecessary calls by making common depth bias values part of the pipeline.
-    if (g_capabilities.dynamicDepthBias && !g_vulkan)
+    if (g_capabilities.dynamicDepthBias && !g_deko3d)
     {
         bool useDepthBias = (g_depthBias != 0) || (g_slopeScaledDepthBias != 0.0f);
 
@@ -9873,6 +11882,12 @@ static void FlushRenderStateForRenderThread()
     }
 
 #if defined(__SWITCH__)
+    // [deko3d] SwitchDeko3DDarkLights: the draw's lights choose the pixel shader's variant (SpecializationBits).
+    if (g_deko3d && g_dirtyStates.pixelShaderConstants)
+        SetDirtyValue(g_dirtyStates.pipelineState, g_darkLightBits, g_darkLights ? DarkLightBits() : 0);
+
+    LeanBeforeFlush(g_coverageFixup.pending || g_halfLayers.draws); // (Before the hand-over's pipeline: it may mark the pipeline as new.)
+
     // A coverage hand-over draws with the stencil variant (its fix-up puts the usual pipeline back).
     if (g_coverageFixup.pending)
     {
@@ -9884,10 +11899,16 @@ static void FlushRenderStateForRenderThread()
 
     if (g_dirtyStates.pipelineState)
     {
+#if defined(__SWITCH__)
+        g_boundScenePipeline = CreateGraphicsPipelineInRenderThread(g_sceneOnly.layer == InterfaceLayer::None ? LeanPipelineState() :
+            SceneOnlyPipelineState(LeanPipelineState()));
+        commandList->setPipeline(g_halfLayers.draws ? g_halfLayers.pipeline : g_boundScenePipeline);
+#else
         commandList->setPipeline(CreateGraphicsPipelineInRenderThread(g_pipelineState));
+#endif
 
         // D3D12 resets the depth bias values. Check if they need to be set again.
-        if (g_capabilities.dynamicDepthBias && !g_vulkan)
+        if (g_capabilities.dynamicDepthBias && !g_deko3d)
             g_dirtyStates.depthBias = (g_depthBias != g_pipelineState.depthBias) || (g_slopeScaledDepthBias != g_pipelineState.slopeScaledDepthBias);
     }
 
@@ -9913,6 +11934,15 @@ static void FlushRenderStateForRenderThread()
         uploadVertexShaderConstants = true;
     if (!skippedPixelConstants && pixelConstantBytes > g_pixelConstantBytesUploaded)
         uploadPixelShaderConstants = true;
+
+    // SwitchDeko3DPushConstants: what is new goes out with the draw's commands, and nothing is left to upload below.
+    if (g_pushedConstants.On())
+    {
+        g_profilerConstantBytes += g_pushedConstants.Push(commandList.get(), g_vertexShaderConstants, vertexConstantBytes, g_pixelShaderConstants,
+            skippedPixelConstants ? 0 : pixelConstantBytes, &g_sharedConstants, uploadSharedConstants, g_constantsUboBinding.boundSet == nullptr);
+        g_constantsUboBinding.boundSet = PUSHED_CONSTANTS_BOUND;
+        uploadVertexShaderConstants = uploadPixelShaderConstants = uploadSharedConstants = false;
+    }
 #endif
 
     for (uint32_t attempt = 0; attempt < 2; attempt++)
@@ -9928,10 +11958,7 @@ static void FlushRenderStateForRenderThread()
 #else
             auto vertexShaderConstants = g_uploadAllocators[g_frame].allocate<false>(g_vertexShaderConstants, sizeof(g_vertexShaderConstants), 0x100);
 #endif
-            SetRootDescriptorForDraw(vertexShaderConstants, 0);
-#ifdef UNLEASHED_RECOMP_CONSTANTS_UBO
-            g_constantsUboBinding.Record(0, vertexShaderConstants);
-#endif
+            SetConstantsForDraw(vertexShaderConstants, 0);
         }
 
         if (uploadPixelShaderConstants)
@@ -9945,23 +11972,23 @@ static void FlushRenderStateForRenderThread()
 #else
             auto pixelShaderConstants = g_uploadAllocators[g_frame].allocate<false>(g_pixelShaderConstants, sizeof(g_pixelShaderConstants), 0x100);
 #endif
-            SetRootDescriptorForDraw(pixelShaderConstants, 1);
-#ifdef UNLEASHED_RECOMP_CONSTANTS_UBO
-            g_constantsUboBinding.Record(1, pixelShaderConstants);
-#endif
+            SetConstantsForDraw(pixelShaderConstants, 1);
         }
 
         if (uploadSharedConstants)
         {
             auto sharedConstants = g_uploadAllocators[g_frame].allocate<false>(&g_sharedConstants, sizeof(g_sharedConstants), 0x100);
-            SetRootDescriptorForDraw(sharedConstants, 2);
-#ifdef UNLEASHED_RECOMP_CONSTANTS_UBO
-            g_constantsUboBinding.Record(2, sharedConstants);
+#if defined(__SWITCH__)
+            // [deko3d] WholeHandles (tools/deko3d/port_passes.py, pass handle): the 2D, 3D and cube words are uploaded with their slot's
+            // sampler over the texture's index. Shaders made without the pass mask both words and read the same handle.
+            for (uint32_t i = 0; i < 48; i++)
+                reinterpret_cast<uint32_t*>(sharedConstants.memory)[i] = reinterpret_cast<const uint32_t*>(&g_sharedConstants)[i] | g_sharedConstants.samplerIndices[i % 16];
 #endif
+            SetConstantsForDraw(sharedConstants, 2);
         }
 
 #ifdef UNLEASHED_RECOMP_CONSTANTS_UBO
-        if (!g_constantsUbo || g_constantsUboBinding.InOneBuffer())
+        if (g_constantsUboBinding.InOneBuffer())
             break;
 
         // A block rolled over into a new 16 MB upload buffer while the others stayed in the
@@ -9975,10 +12002,14 @@ static void FlushRenderStateForRenderThread()
     }
 
 #ifdef UNLEASHED_RECOMP_CONSTANTS_UBO
-    if (g_constantsUbo)
+    g_constantsUboBinding.Bind(commandList.get());
+#endif
+
+#if defined(__SWITCH__)
+    if (LeanBindStreams(commandList.get()))
     {
-        g_constantsUboBinding.Bind(commandList.get());
-        PushRootAddressesIfNeeded();
+        g_dirtyStates.vertexStreamFirst = std::max<uint8_t>(g_dirtyStates.vertexStreamFirst, 1);
+        g_dirtyStates.indices = false;
     }
 #endif
 
@@ -9991,14 +12022,27 @@ static void FlushRenderStateForRenderThread()
             g_inputSlots + g_dirtyStates.vertexStreamFirst);
     }
 
-    if (g_dirtyStates.indices && (!g_vulkan || g_indexBufferView.buffer.ref != nullptr))
+    if (g_dirtyStates.indices && (!g_deko3d || g_indexBufferView.buffer.ref != nullptr))
         commandList->setIndexBuffer(&g_indexBufferView);
 
+#if defined(__SWITCH__)
+    PrepassNoteStreams();
+    if (g_scene.shadowCensus && depthStencil != nullptr &&
+        scene_rules::ShadowMap(renderTarget != nullptr, true, depthStencil->width, depthStencil->height))
+    {
+        SceneShadowCensusDraw(depthStencil, g_boundScenePipeline);
+    }
+#endif
     g_dirtyStates = DirtyStates(false);
 
 #if defined(__SWITCH__)
     if (skippedPixelConstants && !uploadPixelShaderConstants)
         g_dirtyStates.pixelShaderConstants = true;
+    DrawStateAfterFlush();
+
+    // SwitchSubmitTimeCopies: what this draw can sample.
+    if (!g_conditionalCopies.empty())
+        NoteConditionalCopyReads();
 #endif
 }
 
@@ -10065,6 +12109,9 @@ static void UnsetInstancingStream()
 
 static void DrawPrimitive(GuestDevice* device, uint32_t primitiveType, uint32_t startVertex, uint32_t primitiveCount) 
 {
+#if defined(__SWITCH__)
+    const UnseenDrawWatch watch(device, false);
+#endif
     LocalRenderCommandQueue queue;
     FlushRenderStateForMainThread(device, queue);
 
@@ -10102,6 +12149,9 @@ static void ProcDrawPrimitive(const RenderCommand& cmd)
         FrameLogDraw("prim", args.primitiveCount, "no-op");
         return;
     }
+    if (SceneSkipsDraw(args.primitiveCount))
+        return;
+    BoundsNoteOther(args.primitiveCount);
 
     if (g_skipRestoreDraws)
         IsIdentityRestore(nullptr, 0, 0);
@@ -10122,6 +12172,10 @@ static void ProcDrawPrimitive(const RenderCommand& cmd)
         commandList->drawInstanced(args.primitiveCount, 1, args.startVertex, 0);
 
 #if defined(__SWITCH__)
+    if (indexCount > 0)
+        PrepassDraw(true, indexCount, args.primitiveCount / indexCount, 0, 0);
+    else
+        PrepassDraw(false, args.primitiveCount, 1, args.startVertex, 0);
     DrawProfilerAfterDraw(args.primitiveCount, indexCount > 0);
     FinishCoverageFixup();
 #endif
@@ -10129,6 +12183,9 @@ static void ProcDrawPrimitive(const RenderCommand& cmd)
 
 static void DrawIndexedPrimitive(GuestDevice* device, uint32_t primitiveType, int32_t baseVertexIndex, uint32_t startIndex, uint32_t primCount)
 {
+#if defined(__SWITCH__)
+    const UnseenDrawWatch watch(device, true);
+#endif
     LocalRenderCommandQueue queue;
     FlushRenderStateForMainThread(device, queue);
 
@@ -10138,6 +12195,10 @@ static void DrawIndexedPrimitive(GuestDevice* device, uint32_t primitiveType, in
     cmd.drawIndexedPrimitive.baseVertexIndex = baseVertexIndex;
     cmd.drawIndexedPrimitive.startIndex = startIndex;
     cmd.drawIndexedPrimitive.primCount = primCount;
+#if defined(__SWITCH__)
+    cmd.drawIndexedPrimitive.walk = unseen_walk::g_drawn;
+    UnseenBeforeDraw(device);
+#endif
 
     queue.submit();
 }
@@ -10159,19 +12220,38 @@ static void ProcDrawIndexedPrimitive(const RenderCommand& cmd)
         FrameLogDraw("indexed", args.primCount, "no-op");
         return;
     }
+    if (SceneSkipsDraw(args.primCount))
+        return;
+    const BoundsVerdict bounds = BoundsBeforeDraw(args.primCount, args.startIndex, args.baseVertexIndex, args.walk);
+    if (bounds == BoundsVerdict::Leave)
+    {
+        if (g_temporal.live) // (Drawn or not, it says which camera the scene has.)
+            NoteTemporalDraw();
+        DrawStateLeft();
+        FrameLogDraw("indexed", args.primCount, "outside the view");
+        return;
+    }
 
     if (g_skipRestoreDraws)
         IsIdentityRestore(nullptr, 0, 0);
     FrameLogDraw("indexed", args.primCount, nullptr);
+    LeanBeforeDraw(args.primCount, args.startIndex, args.baseVertexIndex);
 #endif
 
     FlushRenderStateForRenderThread();
 
 #if defined(__SWITCH__)
     PassProfilerCountDraw();
+    BoundsMark(bounds, false);
+    if (g_leanDraw != nullptr) // The stream begins with the draw's first index, and has its base in it.
+        g_commandLists[g_frame]->drawIndexedInstanced(args.primCount, 1, 0, 0, 0);
+    else
 #endif
     g_commandLists[g_frame]->drawIndexedInstanced(args.primCount, 1, args.startIndex, args.baseVertexIndex, 0);
 #if defined(__SWITCH__)
+    BoundsMark(bounds, true);
+    PrepassDraw(true, args.primCount, 1, args.startIndex, args.baseVertexIndex);
+    g_leanDraw = nullptr;
     DrawProfilerAfterDraw(args.primCount, false);
     FinishCoverageFixup();
 #endif
@@ -10179,6 +12259,9 @@ static void ProcDrawIndexedPrimitive(const RenderCommand& cmd)
 
 static void DrawPrimitiveUP(GuestDevice* device, uint32_t primitiveType, uint32_t primitiveCount, void* vertexStreamZeroData, uint32_t vertexStreamZeroStride)
 {
+#if defined(__SWITCH__)
+    const UnseenDrawWatch watch(device, false, true);
+#endif
     LocalRenderCommandQueue queue;
     FlushRenderStateForMainThread(device, queue);
 
@@ -10186,13 +12269,576 @@ static void DrawPrimitiveUP(GuestDevice* device, uint32_t primitiveType, uint32_
     cmd.type = RenderCommandType::DrawPrimitiveUP;
     cmd.drawPrimitiveUP.primitiveType = primitiveType;
     cmd.drawPrimitiveUP.primitiveCount = primitiveCount;
-    cmd.drawPrimitiveUP.vertexStreamZeroData = g_intermediaryUploadAllocator.allocate(vertexStreamZeroData, primitiveCount * vertexStreamZeroStride);
+    cmd.drawPrimitiveUP.vertexStreamZeroData = CurrentIntermediaryUploadAllocator().allocate(vertexStreamZeroData, primitiveCount * vertexStreamZeroStride);
     cmd.drawPrimitiveUP.vertexStreamZeroSize = primitiveCount * vertexStreamZeroStride;
     cmd.drawPrimitiveUP.vertexStreamZeroStride = vertexStreamZeroStride;
     cmd.drawPrimitiveUP.csdFilterState = g_csdFilterState;
     
     queue.submit();
 }
+
+#if defined(__SWITCH__)
+// The game composes its frame at the Resolution Scale's size and copies it, stretched, into the back buffer: the frame's
+// first draw there, before the interface's. Whether the draw is that one, as it is known: a pixel shader that returns its one
+// texture as it is (below), over the whole target, unblended. SwitchPostAntiAliasing smooths the scene there, SwitchUpscaler
+// enlarges it, and SwitchFsr3 does both; with any other draw none does anything, nor where nothing of it is asked for.
+static constexpr uint64_t SCENE_COPY_SHADER = 0x6C50210CBDA8A23A;
+
+static bool TakesSceneCopy()
+{
+    if (!g_sceneCopyDue || g_renderTarget != g_backBuffer)
+        return false;
+    g_sceneCopyDue = false;
+
+    const auto& state = g_pipelineState;
+    const GuestTexture* scene = g_textures[0];
+    if (scene == nullptr)
+        return false;
+    if (!g_sceneCopyIsFiltered && !deko3d_port::scene_scale::Enlarges(scene->width, scene->height, g_backBuffer->width, g_backBuffer->height))
+        return false; // (An upscaler alone, and nothing to enlarge.)
+
+    const uint64_t hash = DrawProfilerShaderId(state.pixelShader);
+    EdgePixels edges;
+    edges.count = 0;
+    const char* reason = nullptr;
+    if (hash != SCENE_COPY_SHADER)
+        reason = "another shader";
+    else if (state.alphaBlendEnable || state.colorWriteEnable != 0xF || (state.specConstants & SPEC_CONSTANT_ALPHA_TEST) != 0)
+        reason = "blended or masked";
+    else if (!GetFullScreenCoverage(g_backBuffer, edges))
+        reason = "not the whole screen";
+
+    static uint64_t s_said;
+    static uint32_t s_lines;
+    if (reason != nullptr && s_said != hash && s_lines < 16)
+    {
+        s_lines++;
+        s_said = hash;
+        fprintf(stderr, "[deko3d] a frame's first draw into the back buffer is not the scene's copy (%s): pixel shader %016llX, %ux%u to %ux%u\n", reason,
+            (unsigned long long)hash, scene->width, scene->height, g_backBuffer->width, g_backBuffer->height);
+    }
+    return reason == nullptr;
+}
+
+// Before the draw's state is flushed: whether it copies the finished scene into the back buffer (TakesSceneCopy's test, which asks only where a pass of
+// the port's own takes the copy's place).
+static bool SceneOnlyTakesCopy()
+{
+    const auto& state = g_pipelineState;
+    EdgePixels edges;
+    edges.count = 0;
+    return g_renderTarget == g_backBuffer && g_textures[0] != nullptr && DrawProfilerShaderId(state.pixelShader) == SCENE_COPY_SHADER &&
+        !state.alphaBlendEnable && state.colorWriteEnable == 0xF && (state.specConstants & SPEC_CONSTANT_ALPHA_TEST) == 0 &&
+        GetFullScreenCoverage(g_backBuffer, edges);
+}
+
+// CMAA2, in place. Before the draw's state is flushed: its texture still reads the surface that the scene was drawn into.
+static void SmoothScene()
+{
+    GuestTexture* const scene = g_textures[0];
+    GuestSurface* const surface = scene->sourceSurface;
+    if (surface == nullptr || surface->sampleCount != RenderSampleCount::COUNT_1 || surface->format != BACKBUFFER_FORMAT)
+    {
+        static bool s_said;
+        if (!s_said)
+        {
+            s_said = true;
+            fprintf(stderr, "[cmaa2] does not run: the scene is %s\n", surface == nullptr ? "copied already" :
+                surface->sampleCount != RenderSampleCount::COUNT_1 ? "multisampled" : "of another format");
+        }
+        return;
+    }
+
+    RunCmaa2(surface, surface->descriptorIndex);
+    AddBarrier(surface, RenderTextureLayout::SHADER_READ);
+}
+
+// SwitchFsr3, in place of the copy. After the draw's state was flushed: its texture is ready to be sampled, its target bound.
+static bool DrawFsr3()
+{
+    namespace fsr3 = deko3d_port::fsr3;
+    auto& t = g_temporal;
+    const GuestTexture* const scene = g_textures[0];
+    const GuestBaseTexture* const image = scene->sourceSurface != nullptr ? static_cast<const GuestBaseTexture*>(scene->sourceSurface) : scene;
+    const fsr3::SceneCamera::One* const camera = t.camera.Most();
+    GuestSurface* const depth = camera != nullptr ? static_cast<GuestSurface*>(const_cast<void*>(camera->depth)) : nullptr;
+
+    const char* reason = nullptr;
+    if (depth == nullptr || camera->draws < 8)
+        reason = "no scene drawn with a camera, at its size and with one sample a pixel";
+    else if (!g_liveSurfaces.contains(depth) || (g_deferredDepthClear.pending && g_deferredDepthClear.surface == depth))
+        reason = "the scene's depth is gone";
+    else if (depth->width != scene->width || depth->height != scene->height)
+        reason = "the picture is of another size than its depth";
+    else if (image->format != BACKBUFFER_FORMAT)
+        reason = "the picture is not in 8 bits a channel";
+    else if (!fsr3::Suits(scene->width, scene->height, g_backBuffer->width, g_backBuffer->height))
+        reason = "the picture is made smaller, or more than three times as large, or its passes could not be made";
+
+    bool drawn = false;
+    if (reason == nullptr)
+    {
+        // The velocity map as the motion blur read it: a pending resolve is still in the surface.
+        GuestBaseTexture* velocity = t.velocity;
+        if (t.velocity != nullptr && t.velocity->sourceSurface != nullptr)
+            velocity = t.velocity->sourceSurface->sampleCount == RenderSampleCount::COUNT_1 ? t.velocity->sourceSurface : nullptr;
+
+        AddBarrier(depth, RenderTextureLayout::SHADER_READ);
+        AddBarrier(velocity, RenderTextureLayout::SHADER_READ);
+        FlushBarriers();
+
+        const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        const fsr3::Scene what = fsr3::SceneOf(*camera, t.history, scene->width, scene->height, g_backBuffer->width, t.jitter, now);
+
+        static fsr3::Tables tables;
+        if (tables.device == nullptr)
+        {
+            tables = { g_device.get(), g_imPipelineLayout.get(), g_textureDescriptorSet.get(), g_samplerDescriptorSet.get(), g_copyShader.get(), {},
+                { SAMPLER_DESCRIPTOR_SIZE - 4, SAMPLER_DESCRIPTOR_SIZE - 5, SAMPLER_DESCRIPTOR_SIZE - 6 } };
+            for (uint32_t& slot : tables.slots)
+                slot = g_textureDescriptorAllocator.allocate();
+        }
+
+        if (fsr3::NeedsTextures(scene->width, scene->height, g_backBuffer->width, g_backBuffer->height))
+            WaitForEarlierFrames();
+        t.hasTextures = true;
+        const fsr3::Frame frame = { g_sharedConstants.texture2DIndices[0], depth->descriptorIndex, velocity != nullptr ? velocity->descriptorIndex : fsr3::NONE,
+            scene->width, scene->height, g_backBuffer->width, g_backBuffer->height, g_framebuffer, BACKBUFFER_FORMAT, Config::SwitchFsr3Sharpness };
+        drawn = fsr3::Run(g_commandLists[g_frame].get(), tables, frame, what);
+        if (!drawn)
+            reason = "a frame could not be drawn";
+    }
+
+    static const char* s_said = "";
+    static uint32_t s_lines;
+    if (s_said != reason && s_lines < 32)
+    {
+        s_lines++;
+        if (reason != nullptr)
+            fprintf(stderr, "[fsr3] does not run: %s\n", reason);
+        else
+            fprintf(stderr, "[fsr3] runs, %s velocity map\n", t.velocity != nullptr ? "with the game's" : "without a");
+    }
+    s_said = reason;
+
+    t.ran = drawn;
+    if (drawn)
+        RestoreStateAfterOwnPass();
+    else
+        t.history.ok = false;
+    return drawn;
+}
+
+// The scene's copy with the options' anti-aliasing (FXAA, SMAA) and upscaler. After the draw's state was flushed: its texture is
+// ready to be sampled, its target bound. False: nothing was recorded, and the game's own copy is drawn, which is also the bilinear
+// upscaler, and what makes a scene that is larger than the screen smaller.
+static bool DrawSceneCopy()
+{
+    namespace smooth = deko3d_port::smooth;
+    namespace upscale = deko3d_port::upscale;
+
+    const GuestTexture* const scene = g_textures[0];
+    const upscale::Picture target = { 0, g_backBuffer->width, g_backBuffer->height };
+    if (scene->width == 0 || scene->height == 0 || target.width == 0 || target.height == 0 || g_framebuffer == nullptr)
+        return false;
+
+    const bool sameSize = scene->width == target.width && scene->height == target.height;
+    const EUpscaler upscaler = deko3d_port::scene_scale::Enlarges(scene->width, scene->height, target.width, target.height) ? g_post.upscaler :
+        EUpscaler::Bilinear;
+    const bool smooths = (g_post.antiAliasing == EPostAntiAliasing::FXAA || g_post.antiAliasing == EPostAntiAliasing::SMAA) &&
+        !g_temporal.jittered; // (FSR 3.1 is the anti-aliasing too.)
+    if (!smooths && upscaler == EUpscaler::Bilinear)
+        return false;
+
+    const GuestBaseTexture* const image = scene->sourceSurface != nullptr ? static_cast<const GuestBaseTexture*>(scene->sourceSurface) : scene;
+    auto& commandList = g_commandLists[g_frame];
+
+    // tools/deko3d/mako_check.py, cmaa2_check.py and scene_copy_check.py hold the one against the other.
+    const bool dump = FrameDumpDue() && image->format == BACKBUFFER_FORMAT;
+    const auto save = [&](uint32_t which, RenderTexture* texture, uint32_t width, uint32_t height, RenderTextureLayout layout)
+        {
+            if (!dump)
+                return;
+            RecordFrameDump(which, texture, width, height);
+            commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(texture, layout));
+        };
+
+    // The game's samplers are numbered from 1 up, a few dozen in all: the table's last slots are free (RunCmaa2, DrawFsr3).
+    static uint32_t s_slots[6];
+    if (s_slots[0] == 0)
+    {
+        for (uint32_t& slot : s_slots)
+            slot = g_textureDescriptorAllocator.allocate();
+    }
+    const upscale::Tables tables = { g_device.get(), g_imPipelineLayout.get(), g_textureDescriptorSet.get(), g_samplerDescriptorSet.get(),
+        g_copyShader.get(), SAMPLER_DESCRIPTOR_SIZE - 3, SAMPLER_DESCRIPTOR_SIZE - 7, s_slots[5] };
+
+    upscale::Picture source = { g_sharedConstants.texture2DIndices[0], scene->width, scene->height };
+    RenderTexture* sourceTexture = image->texture;
+    bool smoothed = false;
+    if (smooths)
+    {
+        const smooth::Method method = g_post.antiAliasing == EPostAntiAliasing::FXAA ? smooth::Method::Fxaa : smooth::Method::Smaa;
+        const smooth::Tables smoothTables = { tables.device, tables.layout, tables.textures, tables.samplers, tables.triangle,
+            { s_slots[0], s_slots[1], s_slots[2], s_slots[3], s_slots[4] }, { SAMPLER_DESCRIPTOR_SIZE - 8, SAMPLER_DESCRIPTOR_SIZE - 9 },
+            g_post.steps ? PassProfilerStep : nullptr };
+        const smooth::Forms forms = { g_post.fxaaOrdered, g_post.smaaCopyWithEdges, g_post.smaaShortEdges,
+            g_post.smaaBothEnds ? 2u : 1u };
+        const smooth::Picture picture = { source.slot, source.width, source.height };
+        const RenderTexture* const direct = sameSize ? g_backBuffer->texture : nullptr;
+
+        // Everything that may be missing is made before anything is recorded: a smoothed scene has a way into the back buffer.
+        if (smooth::NeedsTextures(method, picture, BACKBUFFER_FORMAT, direct))
+            WaitForEarlierFrames();
+        if (smooth::Prepare(smoothTables, method, picture, BACKBUFFER_FORMAT, direct, forms) &&
+            (sameSize || upscale::PrepareSimple(tables, BACKBUFFER_FORMAT)))
+        {
+            save(4, sourceTexture, scene->width, scene->height, RenderTextureLayout::SHADER_READ);
+            smooth::Run(commandList.get(), smoothTables, method, picture, direct, forms);
+            if (g_post.steps && method == smooth::Method::Smaa)
+                PassProfilerStep(nullptr);
+            smoothed = true;
+            if (sameSize)
+            {
+                save(5, g_backBuffer->texture, target.width, target.height, RenderTextureLayout::COLOR_WRITE);
+                commandList->setFramebuffer(g_framebuffer); // (SMAA's has its mask as depth: the interface would be tested against it.)
+                RestoreStateAfterOwnPass();
+                return true;
+            }
+            source.slot = smoothTables.slots[0];
+            sourceTexture = smooth::Own();
+            save(5, sourceTexture, scene->width, scene->height, RenderTextureLayout::SHADER_READ);
+        }
+    }
+    if (!smoothed && upscaler == EUpscaler::Bilinear)
+        return false;
+
+    save(2, sourceTexture, scene->width, scene->height, RenderTextureLayout::SHADER_READ);
+    const float sharpness = Config::SwitchMakoSharpness;
+    bool drawn = false;
+    if (upscaler == EUpscaler::MAKO)
+    {
+        drawn = upscale::Run(commandList.get(), tables, source, target, g_framebuffer, BACKBUFFER_FORMAT, sharpness,
+            !g_post.makoGather ? upscale::Form::Fetch : g_post.registers ? upscale::Form::GatherRegisters : upscale::Form::Gather);
+    }
+    else if (upscaler == EUpscaler::FSR1)
+    {
+        if (upscale::Fsr1NeedsTexture(target, BACKBUFFER_FORMAT, sharpness))
+            WaitForEarlierFrames();
+        drawn = upscale::RunFsr1(commandList.get(), tables, source, target, g_framebuffer, BACKBUFFER_FORMAT, sharpness);
+    }
+    else if (upscaler == EUpscaler::Nearest)
+        drawn = upscale::RunSimple(commandList.get(), tables, source, target, g_framebuffer, BACKBUFFER_FORMAT, upscale::Simple::Nearest);
+    if (!drawn && smoothed) // (Bilinear, a larger scene, or an upscaler that does not run.)
+        drawn = upscale::RunSimple(commandList.get(), tables, source, target, g_framebuffer, BACKBUFFER_FORMAT, upscale::Simple::Bilinear);
+
+    if (drawn)
+        save(3, g_backBuffer->texture, target.width, target.height, RenderTextureLayout::COLOR_WRITE);
+    if (drawn || smoothed)
+        RestoreStateAfterOwnPass();
+    return drawn;
+}
+#endif
+
+#if defined(__SWITCH__)
+// The phase "downtwice": whether the frame's first downsampling (the scene's bright parts, 320x180) takes its time by itself or waits
+// for what the scene left to be written out. Drawn over itself, which changes nothing.
+static bool DrawsDownsamplingTwice()
+{
+    const auto& state = g_pipelineState;
+    return g_post.downsampleTwice && !state.alphaBlendEnable && g_renderTarget != nullptr && g_renderTarget->format == RenderFormat::R16G16B16A16_FLOAT &&
+        g_renderTarget->width == g_backBuffer->width / 4 && !(state.zEnable && g_depthStencil != nullptr) && !g_coverageFixup.pending &&
+        GameShaderHash(state.pixelShader) == 0x3016DA5F348C87A7;
+}
+
+// Phase [movebox], a measurement with a wrong picture outside the box: the motion blur's five full-screen draws (the halving and the two blurs
+// after the depth of field's mix, the blur itself, the laying over) in the middle eighth of their targets alone. What a limit to
+// the pixels that move could save at most, before what finding them costs.
+static bool g_motionBlurChain = false; // Between the mix and the laying over.
+
+static void LimitMotionBlurToBox()
+{
+    if (!g_post.motionBlurInBox || g_renderTarget == nullptr)
+        return;
+
+    const XXH64_hash_t shader = GameShaderHash(g_pipelineState.pixelShader);
+    if (shader == 0x65325B9C7DA3DB04 || shader == 0xFB79F59782376846)
+    {
+        g_motionBlurChain = true;
+        return;
+    }
+    const bool over = shader == 0x6C50210CBDA8A23A && g_pipelineState.alphaBlendEnable && g_pipelineState.destBlend == RenderBlend::INV_SRC_ALPHA;
+    if (!g_motionBlurChain || (!over && shader != 0x891B8684FB17752B && shader != 0xC47F2F91BA2A5D86 && shader != 0x7D9F06B0E048B75D &&
+        shader != 0x6B9732B4CD7E7740 && g_pipelineState.pixelShader != g_enhancedMotionBlurShader.get()))
+    {
+        return;
+    }
+    if (over)
+        g_motionBlurChain = false;
+
+    const int32_t width = g_renderTarget->width, height = g_renderTarget->height;
+    g_commandLists[g_frame]->setScissors(RenderRect(width * 3 / 8, height / 4, width * 5 / 8, height * 3 / 4));
+    g_dirtyStates.scissorRect = true; // The next draw sets its own again.
+}
+
+// SwitchPostMergeGlow. The game adds its glow to the picture and then, over the same pixels of the same target, writes how
+// blurred the depth of field makes each one into the alpha. The glow's draw is left out when the next draw is found to be that
+// one, which then writes both: the glow blended into the colour as before, its own value in the alpha. No bit is different:
+// the alpha that the glow leaves is overwritten, and nothing reads the target in between.
+struct WaitingGlow
+{
+    bool waits = false;
+    uint32_t texture = 0; // the words of slot 0 at the glow's draw
+    uint32_t sampler = 0;
+};
+static WaitingGlow g_waitingGlow;
+
+static constexpr XXH64_hash_t GLOW_PIXEL_SHADER = 0x6C50210CBDA8A23A;
+static constexpr XXH64_hash_t GLOW_VERTEX_SHADER = 0x0965929BAA69F0AE;
+static constexpr XXH64_hash_t DOF_VERTEX_SHADER = 0x135289E4F64C6EEA;
+static constexpr uint32_t GLOW_SLOT = 10; // Neither shader uses it.
+
+static XXH64_hash_t CachedShaderHash(const GuestShader* shader)
+{
+    return shader != nullptr && shader->shaderCacheEntry != nullptr ? shader->shaderCacheEntry->hash : 0;
+}
+
+// Why the glow is drawn on its own, once a reason.
+static bool GlowIsDrawnAlone(const char* reason)
+{
+    static const char* s_said[16];
+    for (const char*& said : s_said)
+    {
+        if (said == reason)
+            break;
+        if (said == nullptr)
+        {
+            said = reason;
+            fprintf(stderr, "[post] the glow is drawn on its own: %s\n", reason);
+            break;
+        }
+    }
+    return false;
+}
+
+static bool GlowWaitsForNextDraw(const RenderCommand& glowDraw)
+{
+    const auto& state = g_pipelineState;
+    if (!g_post.mergeGlow || CachedShaderHash(state.pixelShader) != GLOW_PIXEL_SHADER || !state.alphaBlendEnable)
+        return false;
+
+    constexpr uint32_t ALPHA_TESTS = SPEC_CONSTANT_ALPHA_TEST | SPEC_CONSTANT_ALPHA_TO_COVERAGE;
+    const auto& glow = glowDraw.drawPrimitiveUP;
+    const GuestSurface* target = g_renderTarget;
+    const GuestTexture* texture = g_textures[0];
+    if (target == nullptr || texture == nullptr || glow.vertexStreamZeroData == nullptr || state.vertexDeclaration == nullptr ||
+        CachedShaderHash(state.vertexShader) != GLOW_VERTEX_SHADER || state.srcBlend != RenderBlend::ONE ||
+        state.destBlend != RenderBlend::ONE || state.blendOp != RenderBlendOperation::ADD)
+    {
+        return false; // The motion blur's mix, or another copy.
+    }
+    if (state.colorWriteEnable != uint32_t(RenderColorWriteEnable::ALL))
+        return GlowIsDrawnAlone("it does not write all channels");
+    if ((state.specConstants & ALPHA_TESTS) != 0)
+        return GlowIsDrawnAlone("it has an alpha test");
+    if (target->sampleCount != RenderSampleCount::COUNT_1)
+        return GlowIsDrawnAlone("its target has several samples");
+    if (texture->sourceSurface == target)
+        return GlowIsDrawnAlone("it reads its target");
+    // (The flush writes a slot's words anew when its texture's resolve is made.)
+    if (g_textures[GLOW_SLOT] != nullptr && g_textures[GLOW_SLOT]->sourceSurface != nullptr)
+        return GlowIsDrawnAlone("its slot holds a texture to be resolved");
+
+    // What the next draw will have, as far as it matters here.
+    bool blend = true;
+    uint32_t mask = state.colorWriteEnable;
+    bool zEnable = state.zEnable;
+    const GuestSurface* depthStencil = g_depthStencil;
+    const GuestShader* vertexShader = state.vertexShader;
+    const GuestShader* pixelShader = state.pixelShader;
+    const GuestVertexDeclaration* declaration = state.vertexDeclaration;
+    const char* reason = "the next draw has not come in time";
+    if (zEnable && depthStencil != nullptr)
+        return GlowIsDrawnAlone("it has a depth buffer");
+
+    bool found = false;
+    bool mayWait = true;
+    uint32_t visited = 0;
+    uint32_t waitUs = std::min(g_deadCopyWaitBudgetUs, DEAD_COPY_WAIT_MAX_US);
+    const uint32_t budget = waitUs;
+    auto stop = [&](const char* why) { reason = why; return true; };
+    const bool decided = WalkQueuedCommands([&](const RenderCommand& cmd)
+        {
+            if (++visited > DEAD_COPY_SCAN_MAX_COMMANDS)
+                return stop("the next draw is too far away");
+
+            switch (cmd.type)
+            {
+            case RenderCommandType::SetTexture:
+                return cmd.setTexture.index == GLOW_SLOT && stop("its slot is used");
+
+            // What a draw reads, which is taken as it is when it comes.
+            case RenderCommandType::SetSamplerState:
+            case RenderCommandType::SetBooleans:
+            case RenderCommandType::SetVertexShaderConstants:
+            case RenderCommandType::SetPixelShaderConstants:
+            case RenderCommandType::AddPipeline:
+            case RenderCommandType::SetStreamSource:
+            case RenderCommandType::SetIndices:
+                return false;
+
+            case RenderCommandType::SetRenderState:
+            {
+                const uint32_t value = cmd.setRenderState.value;
+                switch (cmd.setRenderState.type)
+                {
+                case D3DRS_ALPHABLENDENABLE:
+                    blend = value != 0;
+                    break;
+                case D3DRS_COLORWRITEENABLE:
+                    mask = value;
+                    break;
+                case D3DRS_ZENABLE:
+                    zEnable = value != 0;
+                    break;
+                case D3DRS_ALPHATESTENABLE:
+                    if (value != 0)
+                        return stop("an alpha test");
+                    break;
+                case D3DRS_CULLMODE:
+                    // As ProcSetRenderState has it. The same vertices face the same way.
+                    if ((value == D3DCULL_CW ? RenderCullMode::FRONT : value == D3DCULL_CCW ? RenderCullMode::BACK :
+                        RenderCullMode::NONE) != state.cullMode)
+                    {
+                        return stop("other culling");
+                    }
+                    break;
+                case D3DRS_SCISSORTESTENABLE:
+                    if ((value != 0) != g_scissorTestEnable)
+                        return stop("another scissor test");
+                    break;
+                default:
+                    break;
+                }
+                return false;
+            }
+
+            case RenderCommandType::SetViewport:
+            {
+                const auto& viewport = cmd.setViewport;
+                if (viewport.x != g_viewport.x || viewport.y != g_viewport.y || viewport.width != g_viewport.width ||
+                    viewport.height != g_viewport.height || viewport.minDepth != g_viewport.minDepth || viewport.maxDepth != g_viewport.maxDepth)
+                {
+                    return stop("another viewport");
+                }
+                return false;
+            }
+
+            case RenderCommandType::SetScissorRect:
+            {
+                const auto& scissor = cmd.setScissorRect;
+                if (scissor.left != g_scissorRect.left || scissor.top != g_scissorRect.top || scissor.right != g_scissorRect.right ||
+                    scissor.bottom != g_scissorRect.bottom)
+                {
+                    return stop("another scissor rectangle");
+                }
+                return false;
+            }
+
+            case RenderCommandType::SetRenderTarget:
+                return cmd.setRenderTarget.renderTarget != target && stop("another target");
+            case RenderCommandType::SetDepthStencilSurface:
+                depthStencil = cmd.setDepthStencilSurface.depthStencil;
+                return false;
+            case RenderCommandType::SetVertexDeclaration:
+                declaration = cmd.setVertexDeclaration.vertexDeclaration;
+                return false;
+            case RenderCommandType::SetVertexShader:
+                vertexShader = cmd.setVertexShader.shader;
+                return false;
+            case RenderCommandType::SetPixelShader:
+                pixelShader = cmd.setPixelShader.shader;
+                return false;
+
+            case RenderCommandType::DrawPrimitiveUP:
+            {
+                const auto& next = cmd.drawPrimitiveUP;
+                if (GlowShaderFor(CachedShaderHash(pixelShader)) == nullptr || CachedShaderHash(vertexShader) != DOF_VERTEX_SHADER)
+                    return stop("the next draw is not the depth of field's");
+                if (blend || mask != uint32_t(RenderColorWriteEnable::ALPHA) || (zEnable && depthStencil != nullptr))
+                    return stop("the next draw writes more than the alpha");
+                // The same four corners with the same texture coordinates: the same pixels, and the glow read at the same places.
+                if (declaration != state.vertexDeclaration || next.primitiveType != glow.primitiveType ||
+                    next.primitiveCount != glow.primitiveCount || next.vertexStreamZeroStride != glow.vertexStreamZeroStride ||
+                    next.vertexStreamZeroSize != glow.vertexStreamZeroSize || next.vertexStreamZeroData == nullptr ||
+                    memcmp(next.vertexStreamZeroData, glow.vertexStreamZeroData, glow.vertexStreamZeroSize) != 0)
+                {
+                    return stop("the next draw has other vertices");
+                }
+                found = true;
+                return true;
+            }
+
+            default:
+                // Another draw, a clear, a resolve, an update or the end of something.
+                return stop("something comes before the next draw");
+            }
+        }, mayWait, waitUs);
+    g_deadCopyWaitBudgetUs -= std::min(g_deadCopyWaitBudgetUs, budget - waitUs);
+    if (!decided || !found)
+        return GlowIsDrawnAlone(reason);
+
+    g_waitingGlow.waits = true;
+    g_waitingGlow.texture = g_sharedConstants.texture2DIndices[0];
+    g_waitingGlow.sampler = g_sharedConstants.samplerIndices[0];
+    return true;
+}
+
+// Around the depth of field's draw that the glow waited for: its state with the glow in it, and its own again.
+struct GlowInDraw
+{
+    PipelineState state;
+    uint32_t texture;
+    uint32_t sampler;
+};
+
+static void PutGlowInDraw(GlowInDraw& before)
+{
+    auto& state = g_pipelineState;
+    before.state = state;
+    before.texture = g_sharedConstants.texture2DIndices[GLOW_SLOT];
+    before.sampler = g_sharedConstants.samplerIndices[GLOW_SLOT];
+
+    state.pixelShader = GlowShaderFor(GameShaderHash(state.pixelShader));
+    state.alphaBlendEnable = true;
+    state.srcBlend = RenderBlend::ONE;
+    state.destBlend = RenderBlend::ONE;
+    state.blendOp = RenderBlendOperation::ADD;
+    state.srcBlendAlpha = RenderBlend::ONE;
+    state.destBlendAlpha = RenderBlend::ZERO;
+    state.blendOpAlpha = RenderBlendOperation::ADD;
+    state.colorWriteEnable = uint32_t(RenderColorWriteEnable::ALL);
+    g_sharedConstants.texture2DIndices[GLOW_SLOT] = g_waitingGlow.texture;
+    g_sharedConstants.samplerIndices[GLOW_SLOT] = g_waitingGlow.sampler;
+    g_dirtyStates.pipelineState = true;
+    g_dirtyStates.renderTargetAndDepthStencil = true;
+    g_dirtyStates.sharedConstants = true;
+}
+
+static void TakeGlowOutOfDraw(const GlowInDraw& before)
+{
+    g_pipelineState = before.state;
+    g_sharedConstants.texture2DIndices[GLOW_SLOT] = before.texture;
+    g_sharedConstants.samplerIndices[GLOW_SLOT] = before.sampler;
+    g_dirtyStates.pipelineState = true;
+    g_dirtyStates.renderTargetAndDepthStencil = true;
+    g_dirtyStates.sharedConstants = true;
+    g_waitingGlow.waits = false;
+}
+
+static ShaderCacheEntry* FindShaderCacheEntry(XXH64_hash_t hash);
+#include <gpu/post_held_draws.inl>
+#endif
 
 static void ProcDrawPrimitiveUP(const RenderCommand& cmd)
 {
@@ -10231,32 +12877,92 @@ static void ProcDrawPrimitiveUP(const RenderCommand& cmd)
     }
 
 #if defined(__SWITCH__)
-    if (g_skipNoOpDraws && IsNoOpDraw())
+    const bool withGlow = g_waitingGlow.waits;
+    if (!withGlow && GlowWaitsForNextDraw(cmd))
+    {
+        FrameLogDraw("up", args.primitiveCount, "glow, with the next draw");
+        return;
+    }
+    if (!withGlow && g_skipNoOpDraws && IsNoOpDraw())
     {
         g_profilerNoOpDraws++;
         FrameLogDraw("up", args.primitiveCount, "no-op");
         return;
     }
+    if (!withGlow && SceneSkipsDraw(args.primitiveCount))
+        return;
+    BoundsNoteOther(args.primitiveCount);
 
-    if (g_skipRestoreDraws && IsIdentityRestore(reinterpret_cast<const uint8_t*>(args.vertexStreamZeroData), args.primitiveCount,
+    if (!withGlow && g_skipRestoreDraws && IsIdentityRestore(reinterpret_cast<const uint8_t*>(args.vertexStreamZeroData), args.primitiveCount,
         args.vertexStreamZeroStride))
     {
         FrameLogDraw("up", args.primitiveCount, "restore");
         return;
     }
-    FrameLogDraw("up", args.primitiveCount, nullptr);
 
     g_currentDrawVertices.data = args.vertexStreamZeroData;
     g_currentDrawVertices.count = args.primitiveCount;
     g_currentDrawVertices.stride = args.vertexStreamZeroStride;
     g_currentDrawVertices.primitiveType = args.primitiveType;
+
+    if (!withGlow && HoldsToneMap())
+    {
+        g_currentDrawVertices.data = nullptr;
+        FrameLogDraw("up", args.primitiveCount, "tone map, held");
+        return;
+    }
+    if (!withGlow && LastCopyIsLeftOut())
+    {
+        g_sceneCopyDue = false;
+        g_currentDrawVertices.data = nullptr;
+        FrameLogDraw("up", args.primitiveCount, "last copy");
+        return;
+    }
+
+    // SwitchDepthRestoreAlias: a depth restore from another depth buffer is not drawn (TryDepthRestoreAlias).
+    if (!withGlow && g_depthRestoreAlias && TryDepthRestoreAlias(reinterpret_cast<const uint8_t*>(args.vertexStreamZeroData), args.primitiveCount,
+        args.vertexStreamZeroStride))
+    {
+        g_currentDrawVertices.data = nullptr;
+        FrameLogDraw("up", args.primitiveCount, "depth restore aliased");
+        return;
+    }
+    GlowInDraw beforeGlow;
+    if (withGlow)
+        PutGlowInDraw(beforeGlow);
+    FrameLogDraw("up", args.primitiveCount, nullptr);
+#endif
+#if defined(__SWITCH__)
+    const bool sceneCopy = TakesSceneCopy();
+    if (sceneCopy)
+        RecordToneMap(); // (What follows takes the target as it is.)
+    if (sceneCopy && g_post.antiAliasing == EPostAntiAliasing::CMAA2 && !g_temporal.jittered) // (FSR 3.1 is the anti-aliasing too.)
+        SmoothScene();
+    if (g_temporal.live && (g_pipelineState.pixelShader == g_enhancedMotionBlurShader.get() ||
+        GameShaderHash(g_pipelineState.pixelShader) == 0x6B9732B4CD7E7740))
+    {
+        g_temporal.velocity = g_textures[1];
+    }
+    if (g_sceneOnly.watch && g_moviePixelShader != nullptr && g_pipelineState.pixelShader == g_moviePixelShader)
+        SceneOnlyMovieDraw();
+    const GuestTexture* const sceneApart = g_sceneOnly.armed && SceneOnlyTakesCopy() ? g_textures[0] : nullptr;
 #endif
 
     FlushRenderStateForRenderThread();
 
 #if defined(__SWITCH__)
+    LastCopyKeepDraw();
     g_currentDrawVertices.data = nullptr;
     PassProfilerCountDraw();
+    LimitMotionBlurToBox();
+#endif
+#if defined(__SWITCH__)
+    if (sceneCopy && !g_coverageFixup.pending && ((g_post.fsr3 && DrawFsr3()) || DrawSceneCopy()))
+    {
+        if (sceneApart != nullptr)
+            SceneOnlySceneDrawn(sceneApart);
+        return;
+    }
 #endif
 
     if (indexCount != 0)
@@ -10265,8 +12971,22 @@ static void ProcDrawPrimitiveUP(const RenderCommand& cmd)
         g_commandLists[g_frame]->drawInstanced(args.primitiveCount, 1, 0, 0);
 
 #if defined(__SWITCH__)
+    if (DrawsDownsamplingTwice())
+    {
+        PassProfilerCountDraw();
+        if (indexCount != 0)
+            g_commandLists[g_frame]->drawIndexedInstanced(indexCount, 1, 0, 0, 0);
+        else
+            g_commandLists[g_frame]->drawInstanced(args.primitiveCount, 1, 0, 0);
+    }
     DrawProfilerAfterDraw(indexCount != 0 ? indexCount : args.primitiveCount, false);
     FinishCoverageFixup();
+    if (withGlow)
+        TakeGlowOutOfDraw(beforeGlow);
+    if (sceneApart != nullptr)
+        SceneOnlySceneDrawn(sceneApart);
+    else if (g_sceneOnly.apart && scene_only::g_check.on && g_renderTarget == g_backBuffer) [[unlikely]]
+        scene_only::CheckDraw(indexCount, args.primitiveCount);
 #endif
 }
 
@@ -10549,6 +13269,10 @@ static GuestVertexDeclaration* CreateVertexDeclaration(GuestVertexElement* verte
 
 static void SetVertexDeclaration(GuestDevice* device, GuestVertexDeclaration* vertexDeclaration) 
 {
+#if defined(__SWITCH__)
+    if (unseen_walk::g_watch) [[unlikely]]
+        UnseenWatch(&UnseenState::Device::declaration, uint64_t(uintptr_t(vertexDeclaration)));
+#endif
     RenderCommand cmd;
     cmd.type = RenderCommandType::SetVertexDeclaration;
     cmd.setVertexDeclaration.vertexDeclaration = vertexDeclaration;
@@ -10603,17 +13327,20 @@ static GuestShader* CreateShader(const be<uint32_t>* function, ResourceType reso
             if (hash == 0x85ED723035ECF535)
             {
                 shader->shader = CREATE_SHADER(blend_color_alpha_ps);
-                MARK_CONSTANTS_THROUGH_UBO(shader, blend_color_alpha_ps);
             }
             else if (hash == 0xB1086A4947A797DE)
             {
                 shader->shader = CREATE_SHADER(csd_no_tex_vs);
-                MARK_CONSTANTS_THROUGH_UBO(shader, csd_no_tex_vs);
+#if defined(__SWITCH__)
+                g_sceneOnly.csdVertexShaders[0] = shader;
+#endif
             }
             else if (hash == 0xB4CAFC034A37C8A8)
             {
                 shader->shader = CREATE_SHADER(csd_vs);
-                MARK_CONSTANTS_THROUGH_UBO(shader, csd_vs);
+#if defined(__SWITCH__)
+                g_sceneOnly.csdVertexShaders[1] = shader;
+#endif
             }
             else
             {
@@ -10650,6 +13377,12 @@ static void SetVertexShader(GuestDevice* device, GuestShader* shader)
     cmd.type = RenderCommandType::SetVertexShader;
     cmd.setVertexShader.shader = shader;
     EnqueueRenderCommand(cmd);
+#if defined(__SWITCH__)
+    if (IsPresentThread())
+        g_unseenShader = shader;
+    if (unseen_walk::g_watch) [[unlikely]]
+        UnseenWatch(&UnseenState::Device::shaders, 0, static_cast<const GuestShader*>(shader));
+#endif
 }
 
 static void ProcSetVertexShader(const RenderCommand& cmd)
@@ -10659,6 +13392,10 @@ static void ProcSetVertexShader(const RenderCommand& cmd)
 
 static void SetStreamSource(GuestDevice* device, uint32_t index, GuestBuffer* buffer, uint32_t offset, uint32_t stride) 
 {
+#if defined(__SWITCH__)
+    if (unseen_walk::g_watch) [[unlikely]]
+        UnseenWatch(&UnseenState::Device::streams, index, uint64_t(uint64_t(uintptr_t(buffer)) * 0x100000001B3ull ^ uint64_t(offset) << 32 ^ stride));
+#endif
     RenderCommand cmd;
     cmd.type = RenderCommandType::SetStreamSource;
     cmd.setStreamSource.index = index;
@@ -10695,6 +13432,10 @@ static void ProcSetStreamSource(const RenderCommand& cmd)
 
 static void SetIndices(GuestDevice* device, GuestBuffer* buffer) 
 {
+#if defined(__SWITCH__)
+    if (unseen_walk::g_watch) [[unlikely]]
+        UnseenWatch(&UnseenState::Device::indices, uint64_t(uintptr_t(buffer)));
+#endif
     RenderCommand cmd;
     cmd.type = RenderCommandType::SetIndices;
     cmd.setIndices.buffer = buffer;
@@ -10722,6 +13463,12 @@ static GuestShader* CreatePixelShader(const be<uint32_t>* function)
 
 static void SetPixelShader(GuestDevice* device, GuestShader* shader)
 {
+#if defined(__SWITCH__)
+    if (IsPresentThread())
+        g_unseenPixelShader = shader;
+    if (unseen_walk::g_watch) [[unlikely]]
+        UnseenWatch(&UnseenState::Device::shaders, 1, static_cast<const GuestShader*>(shader));
+#endif
     RenderCommand cmd;
     cmd.type = RenderCommandType::SetPixelShader;
     cmd.setPixelShader.shader = shader;
@@ -10760,7 +13507,7 @@ static void ProcSetPixelShader(const RenderCommand& cmd)
             {
                 if (g_aspectRatio >= WIDE_ASPECT_RATIO)
                 {
-                    size_t height = round(Video::s_viewportHeight * Config::ResolutionScale);
+                    size_t height = Video::SceneHeight();
 
                     if (height > 1440)
                         shaderIndex = GAUSSIAN_BLUR_9X9;
@@ -10774,7 +13521,7 @@ static void ProcSetPixelShader(const RenderCommand& cmd)
                 else
                 {
                     // Narrow aspect ratios should check for width to account for VERT+.
-                    size_t width = round(Video::s_viewportWidth * Config::ResolutionScale);
+                    size_t width = Video::SceneWidth();
 
                     if (width > 2560)
                         shaderIndex = GAUSSIAN_BLUR_9X9;
@@ -10796,6 +13543,12 @@ static void ProcSetPixelShader(const RenderCommand& cmd)
         {
             shader = g_enhancedMotionBlurShader.get();
         }
+#if defined(__SWITCH__)
+        else if (GuestShader* const own = PostShaderFor(shader->shaderCacheEntry->hash); own != nullptr)
+        {
+            shader = own;
+        }
+#endif
     }
 
     SetDirtyValue(g_dirtyStates.pipelineState, g_pipelineState.pixelShader, shader);
@@ -10832,6 +13585,7 @@ static std::thread g_renderThread([]
                 g_renderThreadWaiting.store(true, std::memory_order_relaxed);
                 lookahead.tail = g_renderQueue.wait_dequeue_bulk(lookahead.window, 64);
                 g_renderThreadWaiting.store(false, std::memory_order_relaxed);
+                os::switch_cpu_profiler::CountCore();
                 g_renderCommandsTaken.store(g_renderCommandsTaken.load(std::memory_order_relaxed) + lookahead.tail, std::memory_order_relaxed);
 
                 // The configuration is loaded after this thread starts (static initialisation).
@@ -10839,6 +13593,7 @@ static std::thread g_renderThread([]
                 {
                     coreApplied = true;
                     SetHostThreadCore(1);
+                    g_phaseThreads[1].store(threadGetCurHandle(), std::memory_order_relaxed);
 
                     // Round 9, SwitchRenderThreadPriority: 0x2D (below the game's threads at 0x2C) unless set;
                     // 0x2B puts it above them, so a guest worker on its core no longer delays it.
@@ -11525,10 +14280,15 @@ void SetShadowResolutionMidAsmHook(PPCRegister& r11)
 
 static void SetResolution(be<uint32_t>* device)
 {
+#if defined(__SWITCH__)
+    // SwitchPresentWithoutRecordWait: the render thread may still be recording the previous frame.
+    if (g_presentWithoutRecordWait)
+        WaitForPresentTail(false);
+#endif
     Video::ComputeViewportDimensions();
 
-    uint32_t width = uint32_t(round(Video::s_viewportWidth * Config::ResolutionScale));
-    uint32_t height = uint32_t(round(Video::s_viewportHeight * Config::ResolutionScale));
+    uint32_t width = Video::SceneWidth();
+    uint32_t height = Video::SceneHeight();
     device[46] = width == 0 ? 880 : width;
     device[47] = height == 0 ? 720 : height;
 }
@@ -11543,7 +14303,6 @@ PPC_FUNC(sub_82E9F048)
 }
 
 static GuestShader* g_movieVertexShader;
-static GuestShader* g_moviePixelShader;
 static GuestVertexDeclaration* g_movieVertexDeclaration;
 
 static void ScreenShaderInit(be<uint32_t>* a1, uint32_t a2, uint32_t a3, GuestVertexElement* vertexElements)
@@ -11552,12 +14311,17 @@ static void ScreenShaderInit(be<uint32_t>* a1, uint32_t a2, uint32_t a3, GuestVe
     {
         g_moviePixelShader = g_userHeap.AllocPhysical<GuestShader>(ResourceType::PixelShader);
         g_moviePixelShader->shader = CREATE_SHADER(movie_ps);
+#if defined(__SWITCH__)
+#endif
     }
 
     if (g_movieVertexShader == nullptr)
     {
         g_movieVertexShader = g_userHeap.AllocPhysical<GuestShader>(ResourceType::VertexShader);
         g_movieVertexShader->shader = CREATE_SHADER(movie_vs);
+#if defined(__SWITCH__)
+        g_sceneOnly.movieVertexShader = g_movieVertexShader;
+#endif
     }
 
     if (g_movieVertexDeclaration == nullptr)
@@ -11904,6 +14668,25 @@ static void EnqueueSwitchPipelineVariant(const PipelineState& pipelineState, XXH
 // Render thread only: specialized variants already handed to the compiler threads.
 static ankerl::unordered_dense::set<XXH64_hash_t> g_specializedPipelinesRequested;
 
+#if defined(__SWITCH__)
+// Red, green and blue of a pixel constant are 0 (either sign).
+static bool IsBlack(uint32_t pixelConstant)
+{
+    const uint32_t* c = &g_pixelShaderConstants[pixelConstant * 4];
+    return ((c[0] | c[1] | c[2]) << 1) == 0;
+}
+
+// SwitchDeko3DDarkLights: mrgEyeLight_Diffuse and _Specular are c58 and c59, mrgLocalLight0-3_Color c39, c43, c47 and c51 in every shader.
+static uint32_t DarkLightBits()
+{
+    uint32_t dark = 0;
+    while (dark < 4 && IsBlack(51 - 4 * dark))
+        dark++;
+
+    return dark << SPEC_CONSTANT_LOCAL_LIGHTS_DARK_SHIFT | (IsBlack(58) && IsBlack(59) ? SPEC_CONSTANT_EYE_LIGHT_DARK : 0);
+}
+#endif
+
 // The bits a sanitized state gets for the draw; bonesBits returns the skinning part alone.
 static uint32_t SpecializationBits(const PipelineState& pipelineState, uint32_t& bonesBits)
 {
@@ -11929,6 +14712,11 @@ static uint32_t SpecializationBits(const PipelineState& pipelineState, uint32_t&
         if (slots != 0 && (slots & ~g_sharedConstants.gatherableSlots) == 0)
             gatherBits = SPEC_CONSTANT_SHADOW_GATHER_KNOWN;
     }
+
+    // SwitchDeko3DDarkLights. Only the lights that the shader has (a shader without local lights tests one bit). FlushRenderState marks the
+    // pipeline dirty when they change.
+    if (g_darkLights && pipelineState.pixelShader != nullptr && pipelineState.pixelShader->shaderCacheEntry != nullptr)
+        gatherBits |= g_darkLightBits & pipelineState.pixelShader->shaderCacheEntry->specConstantsMask;
 #endif
 
     return bonesBits | gatherBits;
@@ -11970,6 +14758,15 @@ static RenderPipeline* GetSpecializedPipeline(const PipelineState& pipelineState
     if (RenderPipeline* pipeline = FindSpecializedPipeline(pipelineState, bits, true))
         return pipeline;
 
+#if defined(__SWITCH__)
+    // While the variant for black lights is being built: the one that lights them.
+    if ((bits & SPEC_CONSTANT_DARK_LIGHTS) != 0 && (bits & ~SPEC_CONSTANT_DARK_LIGHTS) != 0)
+    {
+        if (RenderPipeline* pipeline = FindSpecializedPipeline(pipelineState, bits & ~SPEC_CONSTANT_DARK_LIGHTS, true))
+            return pipeline;
+    }
+#endif
+
     // While the full variant is being built: the skinning one, if loading built it.
     if (bonesBits != 0 && bonesBits != bits)
         return FindSpecializedPipeline(pipelineState, bonesBits, false);
@@ -11996,6 +14793,12 @@ static void CompilePipeline(XXH64_hash_t pipelineHash, const PipelineState& pipe
     cmd.addPipeline.pipeline = pipeline.release();
     EnqueueRenderCommand(cmd);
 }
+
+#if defined(__SWITCH__)
+// SwitchPipelineCacheSaveAfterCompiles: see PipelineCompilerThread.
+static std::atomic<uint32_t> g_pipelineCompilesInFlight{ 0 };
+static std::atomic<bool> g_pipelinesCompiledSinceSave{ false };
+#endif
 
 static void PipelineCompilerThread()
 {
@@ -12048,11 +14851,26 @@ static void PipelineCompilerThread()
         }
 #endif
 
+#if defined(__SWITCH__)
+        g_pipelineCompilesInFlight.fetch_add(1, std::memory_order_acq_rel);
+#endif
         CompilePipeline(queueItem.pipelineHash, queueItem.pipelineState
 #ifdef ASYNC_PSO_DEBUG
             , queueItem.pipelineName.c_str()
 #endif
         );
+#if defined(__SWITCH__)
+        // SwitchPipelineCacheSaveAfterCompiles: the pipelines compiled after a stage load (a loading screen's end
+        // saves the cache before they are made) are saved once the queue drains, instead of at the next loading
+        // screen, which may never come in this session. The save skips everything when they all hit the cache.
+        g_pipelinesCompiledSinceSave.store(true, std::memory_order_release);
+        if (g_pipelineCompilesInFlight.fetch_sub(1, std::memory_order_acq_rel) == 1 && Config::SwitchPipelineCacheSaveAfterCompiles &&
+            g_pipelineStateQueue.size_approx() == 0 && !*SWA::SGlobals::ms_IsLoading &&
+            g_pipelinesCompiledSinceSave.exchange(false, std::memory_order_acq_rel))
+        {
+            RequestPipelineCacheSave();
+        }
+#endif
 
         std::this_thread::yield();
     }
@@ -12091,6 +14909,17 @@ static void EnqueueGraphicsPipelineCompilation(
     const char* name,
     bool isPrecompiledPipeline = false)
 {
+#if defined(__SWITCH__)
+    // SwitchSceneR11G11B10: the scene's target is the RGBA16F one with a depth buffer (its other user is asked for as before, in vain).
+    if (g_scene.smallColorFormat && pipelineState.renderTargetFormat == RenderFormat::R16G16B16A16_FLOAT &&
+        pipelineState.depthStencilFormat == RenderFormat::D32_FLOAT)
+    {
+        PipelineState scenePipelineState = pipelineState;
+        scenePipelineState.renderTargetFormat = RenderFormat::R11G11B10_FLOAT;
+        return EnqueueGraphicsPipelineCompilation(scenePipelineState, tokenPair, name, isPrecompiledPipeline);
+    }
+#endif
+
     XXH64_hash_t hash = XXH3_64bits(&pipelineState, sizeof(pipelineState));
     bool shouldCompile = g_asyncPipelineStates.emplace(hash, pipelineState).second;
 
@@ -12265,7 +15094,7 @@ static void CompileMeshPipeline(const Mesh& mesh, CompilationArgs& args)
         if (g_capabilities.dynamicDepthBias)
         {
             // Put common depth bias values for reducing unnecessary calls.
-            if (!g_vulkan)
+            if (!g_deko3d)
             {
                 pipelineState.depthBias = COMMON_DEPTH_BIAS_VALUE;
                 pipelineState.slopeScaledDepthBias = COMMON_SLOPE_SCALED_DEPTH_BIAS_VALUE;
@@ -13052,8 +15881,8 @@ static void PipelineTaskConsumerThread()
                     if (!g_capabilities.triangleFan && pipelineState.primitiveTopology == RenderPrimitiveTopology::TRIANGLE_FAN)
                         pipelineState.primitiveTopology = RenderPrimitiveTopology::TRIANGLE_LIST;
 
-                    // Zero out depth bias for Vulkan, we only store common values for D3D12.
-                    if (g_capabilities.dynamicDepthBias && g_vulkan)
+                    // Zero out depth bias for deko3d, we only store common values for D3D12.
+                    if (g_capabilities.dynamicDepthBias && g_deko3d)
                     {
                         pipelineState.depthBias = 0;
                         pipelineState.slopeScaledDepthBias = 0.0f;
@@ -13108,6 +15937,19 @@ static void PipelineTaskConsumerThread()
                             newPipelineState.pixelShader = g_enhancedMotionBlurShader.get();
                             createGraphicsPipeline(newPipelineState, "Precompiled Enhanced Motion Blur Pipeline");
                         }
+#if defined(__SWITCH__)
+                        for (const auto& post : g_postShaders)
+                        {
+                            for (const auto& own : post.shader)
+                            {
+                                if (post.hash != hash || own == nullptr)
+                                    continue;
+                                auto newPipelineState = pipelineState;
+                                newPipelineState.pixelShader = own.get();
+                                createGraphicsPipeline(newPipelineState, "Precompiled Post Pipeline");
+                            }
+                        }
+#endif
                     }
                 
                     createGraphicsPipeline(pipelineState, "Precompiled Pipeline");
@@ -13350,6 +16192,15 @@ SDLEventListenerForPSOCaching g_sdlEventListenerForPSOCaching;
 
 void VideoConfigValueChangedCallback(IConfigDef* config)
 {
+#if defined(__SWITCH__)
+    // SwitchPresentWithoutRecordWait: the render thread may still be recording the previous frame, which reads the
+    // viewport and these settings.
+    if (g_presentWithoutRecordWait)
+        WaitForPresentTail(false);
+
+    if (config == &Config::SwitchSceneScale)
+        SetSceneScale(Config::SwitchSceneScale);
+#endif
     // Config options that require internal resolution resize
     g_needsResize |=
         config == &Config::AspectRatio ||

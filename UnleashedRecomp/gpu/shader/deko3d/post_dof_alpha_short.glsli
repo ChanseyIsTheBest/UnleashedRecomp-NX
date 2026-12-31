@@ -1,0 +1,27 @@
+// post_dof_alpha.glsli with fewer instructions and the same bits (tools/deko3d/check_forms.py): the far side is mirrored to the near
+// one only at the end, and what the clamp at the end does anyway is left out. The glow is read first: the depth is read at
+// the same place, and the colour stays in the registers it is written from.
+layout(location = 1) in vec4 texCoord1;
+
+void main()
+{
+#ifdef DOF_COLOUR
+    vec3 colour = DOF_COLOUR(texCoord1.xy);
+#else
+    vec3 colour = vec3(0.0);
+#endif
+    float z = 1.0 - read(0, texCoord1.xy).x;
+    vec2 zw = texCoord0.x * c[4].zw + (texCoord0.y * c[5].zw + (z * c[6].zw + c[7].zw));
+    float nearer = zw.x * clamp(1.0 / zw.y, -FLT_MAX, FLT_MAX); // towards the camera
+    bool front = c[150].x > -nearer;
+    float half_ = c[150].w * 0.5;
+    float from = front ? c[150].x - half_ : c[150].x + half_; // in focus up to here
+    float beyond = from + nearer;
+    beyond = front ? max(beyond, 0.0) : max(-beyond, 0.0);
+    float to = front ? from - c[150].y : c[150].z - from;
+    float blur = clamp(beyond * (1.0 / to), 0.0, 1.0);
+#ifdef DOF_SKY
+    blur = z >= 1.0 ? 1.0 : min(blur, 254.0 / 255.0);
+#endif
+    oC0 = vec4(colour, blur);
+}

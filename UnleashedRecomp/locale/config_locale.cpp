@@ -360,6 +360,51 @@ CONFIG_DEFINE_LOCALE(Vibration)
 };
 
 // Japanese Notes: This localization should include furigana.
+CONFIG_DEFINE_LOCALE(VibrationStrength)
+{
+    { ELanguage::English,  { "Vibration Strength", "Adjust how strong the controller vibration is. 100% by default." } },
+    { ELanguage::Japanese, { "[振動:しんどう]の[強:つよ]さ", "[振動:しんどう]の\u200B[強:つよ]さを\u200B[調整:ちょうせい]できます" } },
+    { ELanguage::German,   { "Vibrationsstärke", "Passe an, wie stark der Controller vibriert. Standard: 100%." } },
+    { ELanguage::French,   { "Intensité des vibrations", "Réglage de l'intensité des vibrations de la manette. 100% par défaut." } },
+    { ELanguage::Spanish,  { "Intensidad de la vibración", "Ajusta la intensidad de la vibración del mando. 100% por defecto." } },
+    { ELanguage::Italian,  { "Intensità della vibrazione", "Regola l'intensità della vibrazione del controller. 100% come predefinito." } }
+};
+
+// Japanese Notes: This localization should include furigana.
+CONFIG_DEFINE_LOCALE(LeftStickDeadzone)
+{
+    { ELanguage::English,  { "Left Stick Deadzone", "Adjust how far the left stick has to be moved before the game reacts. Raise it if Sonic moves by himself." } },
+    { ELanguage::Japanese, { "[左:ひだり]スティックのあそび", "[左:ひだり]スティックの\u200B[中央:ちゅうおう]で\u200B[無効:むこう]にする\u200B[量:りょう]を\u200B[調整:ちょうせい]できます" } },
+    { ELanguage::German,   { "Totzone des linken Sticks", "Passe an, wie weit der linke Stick bewegt werden muss, bevor das Spiel reagiert. Erhöhe den Wert, wenn Sonic sich von selbst bewegt." } },
+    { ELanguage::French,   { "Zone morte du stick gauche", "Réglage de la distance à partir de laquelle le stick gauche est pris en compte. Augmentez-la si Sonic bouge tout seul." } },
+    { ELanguage::Spanish,  { "Zona muerta del stick izquierdo", "Ajusta cuánto hay que mover el stick izquierdo para que el juego reaccione. Auméntala si Sonic se mueve solo." } },
+    { ELanguage::Italian,  { "Zona morta della levetta sinistra", "Regola di quanto va mossa la levetta sinistra prima che il gioco reagisca. Aumentala se Sonic si muove da solo." } }
+};
+
+// Notes: what the game sees as soon as the stick leaves its deadzone; it makes up for the deadzone that the game has itself.
+// Japanese Notes: This localization should include furigana.
+CONFIG_DEFINE_LOCALE(LeftStickAntiDeadzone)
+{
+    { ELanguage::English,  { "Left Stick Anti-Deadzone", "Make small movements of the left stick count. Raise it if Sonic only reacts once the stick has been moved a long way." } },
+    { ELanguage::Japanese, { "[左:ひだり]スティックのあそび[補正:ほせい]", "[左:ひだり]スティックの\u200B[小:ちい]さな\u200B[動:うご]きを\u200B[有効:ゆうこう]にできます" } },
+    { ELanguage::German,   { "Anti-Totzone des linken Sticks", "Lasse kleine Bewegungen des linken Sticks zählen. Erhöhe den Wert, wenn Sonic erst spät auf den Stick reagiert." } },
+    { ELanguage::French,   { "Anti-zone morte du stick gauche", "Prend en compte les petits mouvements du stick gauche. Augmentez-la si Sonic réagit tardivement." } },
+    { ELanguage::Spanish,  { "Antizona muerta del stick izquierdo", "Hace que cuenten los movimientos pequeños del stick izquierdo. Auméntala si Sonic tarda en reaccionar." } },
+    { ELanguage::Italian,  { "Anti-zona morta della levetta sinistra", "Fa contare i piccoli movimenti della levetta sinistra. Aumentala se Sonic reagisce tardi." } }
+};
+
+// Japanese Notes: This localization should include furigana.
+CONFIG_DEFINE_LOCALE(LeftStickOuterDeadzone)
+{
+    { ELanguage::English,  { "Left Stick Outer Deadzone", "Adjust how early the left stick counts as fully moved. Raise it if Sonic does not reach full speed." } },
+    { ELanguage::Japanese, { "[左:ひだり]スティックの[外:そと]のあそび", "[左:ひだり]スティックが\u200B[最大:さいだい]になる\u200B[量:りょう]を\u200B[調整:ちょうせい]できます" } },
+    { ELanguage::German,   { "Äußere Totzone des linken Sticks", "Passe an, ab wann der linke Stick als voll ausgelenkt gilt. Erhöhe den Wert, wenn Sonic nicht die volle Geschwindigkeit erreicht." } },
+    { ELanguage::French,   { "Zone morte externe du stick gauche", "Réglage de la distance à partir de laquelle le stick gauche est à fond. Augmentez-la si Sonic n'atteint pas sa vitesse maximale." } },
+    { ELanguage::Spanish,  { "Zona muerta exterior del stick izquierdo", "Ajusta cuándo el stick izquierdo cuenta como movido del todo. Auméntala si Sonic no alcanza la velocidad máxima." } },
+    { ELanguage::Italian,  { "Zona morta esterna della levetta sinistra", "Regola quando la levetta sinistra conta come spinta al massimo. Aumentala se Sonic non raggiunge la velocità massima." } }
+};
+
+// Japanese Notes: This localization should include furigana.
 CONFIG_DEFINE_LOCALE(AllowBackgroundInput)
 {
     { ELanguage::English,  { "Allow Background Input", "Allow controller input whilst the game window is unfocused." } },
@@ -607,6 +652,171 @@ CONFIG_DEFINE_LOCALE(ResolutionScale)
     { ELanguage::Italian, { "Scala risoluzione", "Regola la risoluzione interna del gioco.\n\n%dx%d" } }
 };
 
+// The Switch build's own graphics options.
+// Japanese Notes: This localization should include furigana.
+CONFIG_DEFINE_LOCALE(SwitchPostAntiAliasing)
+{
+    { ELanguage::English,    { "Post-Process Anti-Aliasing", "Smooth the jagged edges of the finished scene, before the interface is drawn.\n\nIt works together with MSAA." } },
+    { ELanguage::Japanese,   { "ポストプロセスAA", "シーンに\u200Bアンチエイリアスを\u200B[適用:てきよう]します\n\nMSAAと\u200B[同時:どうじ]に\u200B[使用:しよう]できます" } },
+    { ELanguage::German,     { "Nachträgliche Kantenglättung", "Glätte die Kanten der fertigen Szene, bevor die Anzeigen dargestellt werden.\n\nDies ist zusammen mit MSAA möglich." } },
+    { ELanguage::French,     { "Anticrénelage en post-traitement", "Adoucit les bords de la scène terminée, avant l'affichage de l'interface.\n\nPeut être combiné avec le MSAA." } },
+    { ELanguage::Spanish,    { "Anti-Aliasing de posprocesado", "Suaviza los dientes de sierra de la escena terminada, antes de mostrar la interfaz.\n\nSe puede combinar con MSAA." } },
+    { ELanguage::Italian,    { "Anti-Aliasing in post-elaborazione", "Smussa i bordi della scena completata, prima che venga mostrata l'interfaccia.\n\nPuò essere combinato con l'MSAA." } }
+};
+
+// Japanese Notes: This localization should include furigana in its description.
+CONFIG_DEFINE_ENUM_LOCALE(EPostAntiAliasing)
+{
+    {
+        ELanguage::English,
+        {
+            { EPostAntiAliasing::Off, { "NONE", "" } },
+            { EPostAntiAliasing::FXAA, { "FXAA", "FXAA: smooths by contrast alone, the picture becomes a little softer." } },
+            { EPostAntiAliasing::SMAA, { "SMAA", "SMAA: follows the shape of the edges, the picture stays sharper than with FXAA." } },
+            { EPostAntiAliasing::CMAA2, { "CMAA2", "CMAA2: changes the edges alone and as little else as possible." } }
+        }
+    },
+    {
+        ELanguage::Japanese,
+        {
+            { EPostAntiAliasing::Off, { "オフ", "" } },
+            { EPostAntiAliasing::FXAA, { "FXAA", "FXAA: やわらかい\u200B[画像:がぞう]" } },
+            { EPostAntiAliasing::SMAA, { "SMAA", "SMAA: FXAAより\u200Bくっきりした\u200B[画像:がぞう]" } },
+            { EPostAntiAliasing::CMAA2, { "CMAA2", "CMAA2: エッジだけを\u200B[変更:へんこう]します" } }
+        }
+    },
+    {
+        ELanguage::German,
+        {
+            { EPostAntiAliasing::Off, { "KEINE", "" } },
+            { EPostAntiAliasing::FXAA, { "FXAA", "FXAA: glättet allein nach dem Kontrast, das Bild wird etwas weicher." } },
+            { EPostAntiAliasing::SMAA, { "SMAA", "SMAA: folgt der Form der Kanten, das Bild bleibt schärfer als mit FXAA." } },
+            { EPostAntiAliasing::CMAA2, { "CMAA2", "CMAA2: ändert nur die Kanten und sonst so wenig wie möglich." } }
+        }
+    },
+    {
+        ELanguage::French,
+        {
+            { EPostAntiAliasing::Off, { "SANS", "" } },
+            { EPostAntiAliasing::FXAA, { "FXAA", "FXAA : adoucit selon le contraste seul, l'image devient un peu plus douce." } },
+            { EPostAntiAliasing::SMAA, { "SMAA", "SMAA : suit la forme des bords, l'image reste plus nette qu'avec le FXAA." } },
+            { EPostAntiAliasing::CMAA2, { "CMAA2", "CMAA2 : ne modifie que les bords et le moins possible le reste." } }
+        }
+    },
+    {
+        ELanguage::Spanish,
+        {
+            { EPostAntiAliasing::Off, { "NO", "" } },
+            { EPostAntiAliasing::FXAA, { "FXAA", "FXAA: suaviza solo por contraste, la imagen queda algo más suave." } },
+            { EPostAntiAliasing::SMAA, { "SMAA", "SMAA: sigue la forma de los bordes, la imagen queda más nítida que con FXAA." } },
+            { EPostAntiAliasing::CMAA2, { "CMAA2", "CMAA2: cambia solo los bordes y lo menos posible del resto." } }
+        }
+    },
+    {
+        ELanguage::Italian,
+        {
+            { EPostAntiAliasing::Off, { "NO", "" } },
+            { EPostAntiAliasing::FXAA, { "FXAA", "FXAA: smussa in base al solo contrasto, l'immagine diventa un po' più morbida." } },
+            { EPostAntiAliasing::SMAA, { "SMAA", "SMAA: segue la forma dei bordi, l'immagine resta più nitida che con l'FXAA." } },
+            { EPostAntiAliasing::CMAA2, { "CMAA2", "CMAA2: cambia solo i bordi e il meno possibile del resto." } }
+        }
+    }
+};
+
+// Notes: the scene's and the screen's size follow the description.
+// Japanese Notes: This localization should include furigana.
+CONFIG_DEFINE_LOCALE(SwitchUpscaler)
+{
+    { ELanguage::English,    { "Upscaler", "Choose what enlarges a scene of a lower resolution than the screen's. The interface always has the screen's resolution." } },
+    { ELanguage::Japanese,   { "アップスケーラー", "シーンを\u200B[画面:がめん]の\u200B[大:おお]きさに\u200Bする\u200Bフィルターを\u200B[選択:せんたく]できます" } },
+    { ELanguage::German,     { "Hochskalierung", "Wähle, was eine Szene mit niedrigerer Auflösung als der des Bildschirms vergrößert. Die Anzeigen haben immer die Auflösung des Bildschirms." } },
+    { ELanguage::French,     { "Mise à l'échelle", "Choisit ce qui agrandit une scène d'une résolution inférieure à celle de l'écran. L'interface garde toujours la résolution de l'écran." } },
+    { ELanguage::Spanish,    { "Escalador", "Elige qué amplía una escena con menos resolución que la pantalla. La interfaz siempre tiene la resolución de la pantalla." } },
+    { ELanguage::Italian,    { "Upscaler", "Scegli cosa ingrandisce una scena con una risoluzione più bassa dello schermo. L'interfaccia ha sempre la risoluzione dello schermo." } }
+};
+
+// Japanese Notes: This localization should include furigana in its description.
+CONFIG_DEFINE_ENUM_LOCALE(EUpscaler)
+{
+    {
+        ELanguage::English,
+        {
+            { EUpscaler::Nearest, { "NEAREST", "Nearest: every pixel as it is, in blocks." } },
+            { EUpscaler::Bilinear, { "BILINEAR", "Bilinear: the game's own, soft." } },
+            { EUpscaler::FSR1, { "FSR 1", "FSR 1: AMD FidelityFX Super Resolution 1.0, clear edges and a sharpening pass." } },
+            { EUpscaler::MAKO, { "MAKO", "MAKO: clear edges and textures, sharpened in one pass." } }
+        }
+    },
+    {
+        ELanguage::Japanese,
+        {
+            { EUpscaler::Nearest, { "ニアレスト", "ニアレスト: [大:おお]きな\u200Bドットに\u200B[見:み]えます" } },
+            { EUpscaler::Bilinear, { "バイリニア", "バイリニア: やわらかい\u200B[画像:がぞう]" } },
+            { EUpscaler::FSR1, { "FSR 1", "FSR 1: くっきりした\u200Bエッジ" } },
+            { EUpscaler::MAKO, { "MAKO", "MAKO: くっきりした\u200Bエッジと\u200Bテクスチャ" } }
+        }
+    },
+    {
+        ELanguage::German,
+        {
+            { EUpscaler::Nearest, { "NEAREST", "Nearest: jeder Pixel, wie er ist, in Blöcken." } },
+            { EUpscaler::Bilinear, { "BILINEAR", "Bilinear: die Vergrößerung des Spiels, weich." } },
+            { EUpscaler::FSR1, { "FSR 1", "FSR 1: AMD FidelityFX Super Resolution 1.0, klare Kanten und ein eigener Schritt zum Schärfen." } },
+            { EUpscaler::MAKO, { "MAKO", "MAKO: klare Kanten und Texturen, in einem Schritt geschärft." } }
+        }
+    },
+    {
+        ELanguage::French,
+        {
+            { EUpscaler::Nearest, { "NEAREST", "Nearest : chaque pixel tel quel, en blocs." } },
+            { EUpscaler::Bilinear, { "BILINÉAIRE", "Bilinéaire : l'agrandissement du jeu, doux." } },
+            { EUpscaler::FSR1, { "FSR 1", "FSR 1 : AMD FidelityFX Super Resolution 1.0, des bords nets et une passe de netteté." } },
+            { EUpscaler::MAKO, { "MAKO", "MAKO : des bords et des textures nets, en une seule passe." } }
+        }
+    },
+    {
+        ELanguage::Spanish,
+        {
+            { EUpscaler::Nearest, { "NEAREST", "Nearest: cada píxel tal como es, en bloques." } },
+            { EUpscaler::Bilinear, { "BILINEAL", "Bilineal: la ampliación del juego, suave." } },
+            { EUpscaler::FSR1, { "FSR 1", "FSR 1: AMD FidelityFX Super Resolution 1.0, bordes nítidos y una pasada de nitidez." } },
+            { EUpscaler::MAKO, { "MAKO", "MAKO: bordes y texturas nítidos, en una sola pasada." } }
+        }
+    },
+    {
+        ELanguage::Italian,
+        {
+            { EUpscaler::Nearest, { "NEAREST", "Nearest: ogni pixel così com'è, a blocchi." } },
+            { EUpscaler::Bilinear, { "BILINEARE", "Bilineare: l'ingrandimento del gioco, morbido." } },
+            { EUpscaler::FSR1, { "FSR 1", "FSR 1: AMD FidelityFX Super Resolution 1.0, bordi netti e un passaggio di nitidezza." } },
+            { EUpscaler::MAKO, { "MAKO", "MAKO: bordi e texture nitidi, in un solo passaggio." } }
+        }
+    }
+};
+
+// Notes: the scene's size follows the description.
+// Japanese Notes: This localization should include furigana.
+CONFIG_DEFINE_LOCALE(SwitchSceneScale)
+{
+    { ELanguage::English,    { "Scene Scale", "Draw the scene at a part of the screen's resolution, for the Upscaler to enlarge. The interface keeps the screen's resolution.\n\nBelow 100%, it replaces Resolution Scale." } },
+    { ELanguage::Japanese,   { "シーンスケール", "シーンの\u200B[解像度:かいぞうど]を\u200B[調整:ちょうせい]できます\n\n100%の\u200B[時:とき]だけ\u200B[解像度:かいぞうど]スケールを\u200B[使用:しよう]します" } },
+    { ELanguage::German,     { "Szenenauflösung", "Stelle die Szene mit einem Teil der Bildschirmauflösung dar, den die Hochskalierung vergrößert. Die Anzeigen behalten die Auflösung des Bildschirms.\n\nUnter 100% ersetzt dies die Rendering-Auflösung." } },
+    { ELanguage::French,     { "Échelle de la scène", "Affiche la scène à une partie de la résolution de l'écran, que la mise à l'échelle agrandit. L'interface garde la résolution de l'écran.\n\nEn dessous de 100%, cette option remplace l'échelle de rendu." } },
+    { ELanguage::Spanish,    { "Escala de la escena", "Muestra la escena a una parte de la resolución de la pantalla, que el escalador amplía. La interfaz mantiene la resolución de la pantalla.\n\nPor debajo de 100%, reemplaza a la escala de resolución." } },
+    { ELanguage::Italian,    { "Scala della scena", "Mostra la scena a una parte della risoluzione dello schermo, che l'upscaler ingrandisce. L'interfaccia mantiene la risoluzione dello schermo.\n\nSotto il 100%, sostituisce la scala risoluzione." } }
+};
+
+// Japanese Notes: This localization should include furigana.
+CONFIG_DEFINE_LOCALE(SwitchMakoSharpness)
+{
+    { ELanguage::English,    { "Upscaler Sharpness", "Adjust how much MAKO or FSR 1 sharpens the scene that it enlarges. 80% by default." } },
+    { ELanguage::Japanese,   { "シャープネス", "アップスケーラーの\u200Bシャープネスを\u200B[調整:ちょうせい]できます" } },
+    { ELanguage::German,     { "Schärfe der Hochskalierung", "Passe an, wie stark MAKO oder FSR 1 die vergrößerte Szene schärft. Standard: 80%." } },
+    { ELanguage::French,     { "Netteté de la mise à l'échelle", "Modifie la netteté que MAKO ou FSR 1 donne à la scène agrandie. 80% par défaut." } },
+    { ELanguage::Spanish,    { "Nitidez del escalador", "Ajusta la nitidez que MAKO o FSR 1 da a la escena ampliada. 80% por defecto." } },
+    { ELanguage::Italian,    { "Nitidezza dell'upscaler", "Regola la nitidezza che MAKO o FSR 1 dà alla scena ingrandita. 80% come predefinito." } }
+};
+
 // Japanese Notes: This localization should include furigana.
 CONFIG_DEFINE_LOCALE(Fullscreen)
 {
@@ -629,18 +839,6 @@ CONFIG_DEFINE_LOCALE(VSync)
     { ELanguage::Italian,  { "V-Sync", "Sincronizza il gioco con la frequenza d'aggiornamento del display per evitare lo screen tearing." } }
 };
 
-#if defined(__SWITCH__)
-CONFIG_DEFINE_LOCALE(FrameGeneration)
-{
-    { ELanguage::English,  { "Frame Generation", "Generate one intermediate frame between rendered frames using LSFG-VK. This is fixed 2x output: on a 60 Hz display, 30 rendered FPS targets 60 displayed FPS. VSync is forced. Requires Lossless.dll in sdmc:/switch/UnleashedRecomp/lsfg/. Restart the game after changing this option." } },
-    { ELanguage::Japanese, { "フレーム[生成:せいせい]", "LSFG-VKを使用してレンダリングされたフレームの間に中間フレームを1枚生成します。出力は固定2倍で、60 Hzの画面では30 FPSのレンダリングから表示60 FPSを目指します。VSyncは強制的に有効になります。sdmc:/switch/UnleashedRecomp/lsfg/ にLossless.dllが必要です。この設定を変更した後、ゲームを再起動してください。" } },
-    { ELanguage::German,   { "Frame-Generierung", "Erzeugt mit LSFG-VK ein Zwischenbild zwischen gerenderten Bildern. Die Ausgabe ist fest auf 2x eingestellt: Auf einem 60-Hz-Bildschirm werden aus 30 gerenderten FPS bis zu 60 angezeigte FPS. VSync wird erzwungen. Lossless.dll muss sich in sdmc:/switch/UnleashedRecomp/lsfg/ befinden. Starte das Spiel nach einer Änderung neu." } },
-    { ELanguage::French,   { "Génération d'images", "Génère une image intermédiaire entre les images rendues avec LSFG-VK. La sortie est fixée à 2x : sur un écran 60 Hz, 30 FPS rendues visent 60 FPS affichées. La VSync est forcée. Nécessite Lossless.dll dans sdmc:/switch/UnleashedRecomp/lsfg/. Redémarrez le jeu après avoir modifié cette option." } },
-    { ELanguage::Spanish,  { "Generación de fotogramas", "Genera un fotograma intermedio entre los fotogramas renderizados mediante LSFG-VK. La salida es 2x fija: en una pantalla de 60 Hz, 30 FPS renderizados apuntan a 60 FPS mostrados. VSync se fuerza. Requiere Lossless.dll en sdmc:/switch/UnleashedRecomp/lsfg/. Reinicia el juego después de cambiar esta opción." } },
-    { ELanguage::Italian,  { "Generazione fotogrammi", "Genera un fotogramma intermedio tra quelli renderizzati usando LSFG-VK. L'uscita è fissa a 2x: su uno schermo a 60 Hz, 30 FPS renderizzati puntano a 60 FPS visualizzati. VSync viene forzato. Richiede Lossless.dll in sdmc:/switch/UnleashedRecomp/lsfg/. Riavvia il gioco dopo aver modificato questa opzione." } }
-};
-#endif
-
 // Japanese Notes: This localization should include furigana.
 CONFIG_DEFINE_LOCALE(FPS)
 {
@@ -650,6 +848,236 @@ CONFIG_DEFINE_LOCALE(FPS)
     { ELanguage::French,   { "IPS", "Détermine la fréquence d'images maximale du jeu.\n\nATTENTION : cela peut entraîner des problèmes à des taux de rafraîchissement supérieurs à 60 IPS." } },
     { ELanguage::Spanish,  { "FPS", "Establece la tasa de fotogramas máxima a la que puede correr el juego.\n\nADVERTENCIA: esto puede introducir fallos en tasas mayores a 60 FPS." } },
     { ELanguage::Italian,  { "FPS", "Imposta il frame rate massimo del gioco.\n\nATTENZIONE: questa opzione può causare dei glitch a frame rate più alti di 60 FPS." } }
+};
+
+// The Switch build's (gpu/lsfg).
+// Japanese Notes: This localization should include furigana.
+CONFIG_DEFINE_LOCALE(SwitchFrameGeneration)
+{
+    { ELanguage::English,  { "Frame Generation (LSFG)", "Show generated frames between the frames of the game, made with Lossless Scaling's frame generation.\n\nThis requires your own copy of Lossless.dll." } },
+    { ELanguage::Japanese, { "フレーム[生成:せいせい] (LSFG)", "Lossless Scalingで\u200Bゲームの\u200Bフレームの\u200B[間:あいだ]に\u200Bフレームを\u200B[生成:せいせい]し、\u200B[動:うご]きを\u200Bなめらかに\u200Bします\n\n[自分:じぶん]の\u200BLossless.dllが\u200B[必要:ひつよう]です" } },
+    { ELanguage::German,   { "Bildgenerierung (LSFG)", "Zeige generierte Bilder zwischen den Bildern des Spiels, erzeugt mit der Bildgenerierung von Lossless Scaling.\n\nBenötigt deine eigene Lossless.dll." } },
+    { ELanguage::French,   { "Génération d'images (LSFG)", "Affiche des images générées entre les images du jeu, créées avec la génération d'images de Lossless Scaling.\n\nNécessite votre propre fichier Lossless.dll." } },
+    { ELanguage::Spanish,  { "Generación de fotogramas (LSFG)", "Muestra fotogramas generados entre los fotogramas del juego, creados con la generación de fotogramas de Lossless Scaling.\n\nNecesita tu propio archivo Lossless.dll." } },
+    { ELanguage::Italian,  { "Generazione fotogrammi (LSFG)", "Mostra fotogrammi generati tra i fotogrammi del gioco, creati con la generazione di fotogrammi di Lossless Scaling.\n\nRichiede la tua copia di Lossless.dll." } }
+};
+
+// Japanese Notes: This localization should include furigana.
+CONFIG_DEFINE_ENUM_LOCALE(EFrameGeneration)
+{
+    {
+        ELanguage::English,
+        {
+            { EFrameGeneration::Off, { "OFF", "" } },
+            { EFrameGeneration::From30, { "30 x2", "The game runs at up to 30 FPS and 60 FPS are shown." } },
+            { EFrameGeneration::From25, { "25 x2", "The game runs at up to 25 FPS and 50 FPS are shown." } },
+            { EFrameGeneration::From20, { "20 x2", "The game runs at up to 20 FPS and 40 FPS are shown." } },
+            { EFrameGeneration::Dynamic, { "DYNAMIC", "Dynamic: the game runs at up to 30 FPS, with as many generated frames between as it takes to show 60 FPS." } }
+        }
+    },
+    {
+        ELanguage::Japanese,
+        {
+            { EFrameGeneration::Off, { "オフ", "" } },
+            { EFrameGeneration::From30, { "30 x2", "ゲームは\u200B[最大:さいだい]30 FPS、\u200B[画面:がめん]は\u200B60 FPSに\u200Bなります" } },
+            { EFrameGeneration::From25, { "25 x2", "ゲームは\u200B[最大:さいだい]25 FPS、\u200B[画面:がめん]は\u200B50 FPSに\u200Bなります" } },
+            { EFrameGeneration::From20, { "20 x2", "ゲームは\u200B[最大:さいだい]20 FPS、\u200B[画面:がめん]は\u200B40 FPSに\u200Bなります" } },
+            { EFrameGeneration::Dynamic, { "ダイナミック", "ゲームは\u200B[最大:さいだい]30 FPSです。\u200B[画面:がめん]が\u200B60 FPSに\u200Bなるように\u200Bフレームを\u200B[生成:せいせい]します" } }
+        }
+    },
+    {
+        ELanguage::German,
+        {
+            { EFrameGeneration::Off, { "AUS", "" } },
+            { EFrameGeneration::From30, { "30 x2", "Das Spiel läuft mit höchstens 30 FPS, gezeigt werden 60 FPS." } },
+            { EFrameGeneration::From25, { "25 x2", "Das Spiel läuft mit höchstens 25 FPS, gezeigt werden 50 FPS." } },
+            { EFrameGeneration::From20, { "20 x2", "Das Spiel läuft mit höchstens 20 FPS, gezeigt werden 40 FPS." } },
+            { EFrameGeneration::Dynamic, { "DYNAMISCH", "Dynamisch: das Spiel läuft mit höchstens 30 FPS, dazwischen kommen so viele generierte Bilder, dass 60 FPS gezeigt werden." } }
+        }
+    },
+    {
+        ELanguage::French,
+        {
+            { EFrameGeneration::Off, { "NON", "" } },
+            { EFrameGeneration::From30, { "30 x2", "Le jeu tourne à 30 IPS au plus et 60 IPS sont affichées." } },
+            { EFrameGeneration::From25, { "25 x2", "Le jeu tourne à 25 IPS au plus et 50 IPS sont affichées." } },
+            { EFrameGeneration::From20, { "20 x2", "Le jeu tourne à 20 IPS au plus et 40 IPS sont affichées." } },
+            { EFrameGeneration::Dynamic, { "DYNAMIQUE", "Dynamique : le jeu tourne à 30 IPS au plus, avec autant d'images générées qu'il en faut pour en afficher 60." } }
+        }
+    },
+    {
+        ELanguage::Spanish,
+        {
+            { EFrameGeneration::Off, { "NO", "" } },
+            { EFrameGeneration::From30, { "30 x2", "El juego va a 30 FPS como máximo y se muestran 60 FPS." } },
+            { EFrameGeneration::From25, { "25 x2", "El juego va a 25 FPS como máximo y se muestran 50 FPS." } },
+            { EFrameGeneration::From20, { "20 x2", "El juego va a 20 FPS como máximo y se muestran 40 FPS." } },
+            { EFrameGeneration::Dynamic, { "DINÁMICO", "Dinámico: el juego va a 30 FPS como máximo, con tantos fotogramas generados como hagan falta para mostrar 60 FPS." } }
+        }
+    },
+    {
+        ELanguage::Italian,
+        {
+            { EFrameGeneration::Off, { "NO", "" } },
+            { EFrameGeneration::From30, { "30 x2", "Il gioco va al massimo a 30 FPS e ne vengono mostrati 60." } },
+            { EFrameGeneration::From25, { "25 x2", "Il gioco va al massimo a 25 FPS e ne vengono mostrati 50." } },
+            { EFrameGeneration::From20, { "20 x2", "Il gioco va al massimo a 20 FPS e ne vengono mostrati 40." } },
+            { EFrameGeneration::Dynamic, { "DINAMICO", "Dinamico: il gioco va al massimo a 30 FPS, con tanti fotogrammi generati quanti ne servono per mostrarne 60." } }
+        }
+    }
+};
+
+// The Switch build's (gpu/lsfg).
+// Japanese Notes: This localization should include furigana.
+CONFIG_DEFINE_LOCALE(SwitchLsfgNetwork)
+{
+    { ELanguage::English,  { "LSFG Quality", "Choose the network that makes the generated frames." } },
+    { ELanguage::Japanese, { "LSFGの[品質:ひんしつ]", "フレームを\u200B[生成:せいせい]する\u200Bネットワークを\u200B[選択:せんたく]できます" } },
+    { ELanguage::German,   { "LSFG-Qualität", "Wähle das Netz, das die generierten Bilder erzeugt." } },
+    { ELanguage::French,   { "Qualité LSFG", "Choisit le réseau qui crée les images générées." } },
+    { ELanguage::Spanish,  { "Calidad de LSFG", "Elige la red que crea los fotogramas generados." } },
+    { ELanguage::Italian,  { "Qualità LSFG", "Scegli la rete che crea i fotogrammi generati." } }
+};
+
+// Japanese Notes: This localization should include furigana.
+CONFIG_DEFINE_ENUM_LOCALE(ELsfgNetwork)
+{
+    {
+        ELanguage::English,
+        {
+            { ELsfgNetwork::Performance, { "PERFORMANCE", "Performance: the light network, with less work for the GPU." } },
+            { ELsfgNetwork::Quality, { "QUALITY", "Quality: the full network, cleaner in motion, with more work for the GPU." } }
+        }
+    },
+    {
+        ELanguage::Japanese,
+        {
+            { ELsfgNetwork::Performance, { "パフォーマンス", "GPUの\u200B[使用:しよう]を\u200B[制限:せいげん]した\u200B[速:はや]い\u200Bネットワークです" } },
+            { ELsfgNetwork::Quality, { "クオリティ", "[動:うご]きの\u200B[表示:ひょうじ]が\u200Bよりきれいに\u200Bなりますが、GPUを\u200B[多:おお]く\u200B[使用:しよう]します" } }
+        }
+    },
+    {
+        ELanguage::German,
+        {
+            { ELsfgNetwork::Performance, { "LEISTUNG", "Leistung: das leichte Netz mit weniger Arbeit für die GPU." } },
+            { ELsfgNetwork::Quality, { "QUALITÄT", "Qualität: das volle Netz, sauberer in Bewegung, mit mehr Arbeit für die GPU." } }
+        }
+    },
+    {
+        ELanguage::French,
+        {
+            { ELsfgNetwork::Performance, { "PERFORMANCE", "Performance : le réseau léger, avec moins de travail pour le GPU." } },
+            { ELsfgNetwork::Quality, { "QUALITÉ", "Qualité : le réseau complet, plus net en mouvement, avec plus de travail pour le GPU." } }
+        }
+    },
+    {
+        ELanguage::Spanish,
+        {
+            { ELsfgNetwork::Performance, { "RENDIMIENTO", "Rendimiento: la red ligera, con menos trabajo para la GPU." } },
+            { ELsfgNetwork::Quality, { "CALIDAD", "Calidad: la red completa, más limpia en movimiento, con más trabajo para la GPU." } }
+        }
+    },
+    {
+        ELanguage::Italian,
+        {
+            { ELsfgNetwork::Performance, { "PRESTAZIONI", "Prestazioni: la rete leggera, con meno lavoro per la GPU." } },
+            { ELsfgNetwork::Quality, { "QUALITÀ", "Qualità: la rete completa, più pulita in movimento, con più lavoro per la GPU." } }
+        }
+    }
+};
+
+// The Switch build's (gpu/lsfg).
+// Japanese Notes: This localization should include furigana.
+CONFIG_DEFINE_LOCALE(SwitchLsfgFlow)
+{
+    { ELanguage::English,  { "LSFG Motion Detail", "Set how finely frame generation follows motion (its flow scale). More detail follows small and fast objects better and takes more GPU time." } },
+    { ELanguage::Japanese, { "LSFG フロースケール", "[動:うご]きの\u200B[検出:けんしゅつ]に\u200B[使用:しよう]する\u200B[解像度:かいぞうど]を\u200B[設定:せってい]できます\n\n[高:たか]い\u200B[解像度:かいぞうど]は\u200B[小:ちい]さな\u200B[物:もの]や\u200B[速:はや]い\u200B[物:もの]を\u200Bよりよく\u200B[追:お]いますが、GPUを\u200B[多:おお]く\u200B[使用:しよう]します" } },
+    { ELanguage::German,   { "LSFG-Bewegungsdetail", "Stelle ein, wie fein die Bildgenerierung Bewegung verfolgt (ihre Fluss-Skalierung). Mehr Details folgen kleinen und schnellen Objekten besser und brauchen mehr GPU-Zeit." } },
+    { ELanguage::French,   { "Détail du mouvement LSFG", "Définit la finesse avec laquelle la génération d'images suit le mouvement (son échelle de flux). Plus de détail suit mieux les objets petits et rapides et demande plus de temps GPU." } },
+    { ELanguage::Spanish,  { "Detalle de movimiento LSFG", "Establece con qué finura la generación de fotogramas sigue el movimiento (su escala de flujo). Más detalle sigue mejor los objetos pequeños y rápidos y usa más tiempo de GPU." } },
+    { ELanguage::Italian,  { "Dettaglio movimento LSFG", "Imposta con quale finezza la generazione di fotogrammi segue il movimento (la sua scala di flusso). Più dettaglio segue meglio gli oggetti piccoli e veloci e richiede più tempo GPU." } }
+};
+
+// Japanese Notes: This localization should include furigana.
+CONFIG_DEFINE_ENUM_LOCALE(ELsfgFlow)
+{
+    {
+        ELanguage::English,
+        {
+            { ELsfgFlow::Full, { "FULL", "" } },
+            { ELsfgFlow::Half, { "HALF", "" } },
+            { ELsfgFlow::Quarter, { "QUARTER", "" } }
+        }
+    },
+    {
+        ELanguage::Japanese,
+        {
+            { ELsfgFlow::Full, { "フル", "" } },
+            { ELsfgFlow::Half, { "1/2", "" } },
+            { ELsfgFlow::Quarter, { "1/4", "" } }
+        }
+    },
+    {
+        ELanguage::German,
+        {
+            { ELsfgFlow::Full, { "VOLL", "" } },
+            { ELsfgFlow::Half, { "HALB", "" } },
+            { ELsfgFlow::Quarter, { "VIERTEL", "" } }
+        }
+    },
+    {
+        ELanguage::French,
+        {
+            { ELsfgFlow::Full, { "COMPLET", "" } },
+            { ELsfgFlow::Half, { "MOITIÉ", "" } },
+            { ELsfgFlow::Quarter, { "QUART", "" } }
+        }
+    },
+    {
+        ELanguage::Spanish,
+        {
+            { ELsfgFlow::Full, { "COMPLETO", "" } },
+            { ELsfgFlow::Half, { "MITAD", "" } },
+            { ELsfgFlow::Quarter, { "UN CUARTO", "" } }
+        }
+    },
+    {
+        ELanguage::Italian,
+        {
+            { ELsfgFlow::Full, { "COMPLETO", "" } },
+            { ELsfgFlow::Half, { "METÀ", "" } },
+            { ELsfgFlow::Quarter, { "UN QUARTO", "" } }
+        }
+    }
+};
+
+// The Switch build's (gpu/lsfg).
+// Japanese Notes: This localization should include furigana.
+CONFIG_DEFINE_LOCALE(SwitchLsfgFrameSizeHandheld)
+{
+    { ELanguage::English,  { "LSFG Frame Size (Handheld)", "Set the size at which frame generation works when the console is in handheld mode. A smaller size takes less GPU time and makes the generated frames softer. The game's own frames are not changed." } },
+    { ELanguage::Japanese, { "LSFGフレームサイズ ([本体:ほんたい])", "[本体:ほんたい]の[画面:がめん]で\u200Bフレームを\u200B[生成:せいせい]する\u200Bサイズを\u200B[設定:せってい]できます\n\n[小:ちい]さいサイズは\u200B[速:はや]くなりますが、\u200B[生成:せいせい]フレームは\u200Bやわらかく\u200Bなります" } },
+    { ELanguage::German,   { "LSFG-Bildgröße (Handheld)", "Stelle die Größe ein, in der die Bildgenerierung im Handheld-Modus arbeitet. Eine kleinere Größe braucht weniger GPU-Zeit und macht die generierten Bilder weicher. Die Bilder des Spiels selbst ändern sich nicht." } },
+    { ELanguage::French,   { "Taille d'image LSFG (portable)", "Définit la taille à laquelle la génération d'images travaille en mode portable. Une taille plus petite demande moins de temps GPU et rend les images générées plus douces. Les images du jeu ne changent pas." } },
+    { ELanguage::Spanish,  { "Tamaño de fotograma LSFG (portátil)", "Establece el tamaño al que trabaja la generación de fotogramas en modo portátil. Un tamaño menor usa menos tiempo de GPU y hace los fotogramas generados más suaves. Los fotogramas del juego no cambian." } },
+    { ELanguage::Italian,  { "Dimensione fotogrammi LSFG (portatile)", "Imposta la dimensione a cui lavora la generazione di fotogrammi in modalità portatile. Una dimensione minore richiede meno tempo GPU e rende i fotogrammi generati più morbidi. I fotogrammi del gioco non cambiano." } }
+};
+
+// The Switch build's (gpu/lsfg).
+// Japanese Notes: This localization should include furigana.
+CONFIG_DEFINE_LOCALE(SwitchLsfgFrameSizeDocked)
+{
+    { ELanguage::English,  { "LSFG Frame Size (Docked)", "Set the size at which frame generation works when the console is docked. A smaller size takes less GPU time and makes the generated frames softer. The game's own frames are not changed." } },
+    { ELanguage::Japanese, { "LSFGフレームサイズ (TV)", "TVで\u200Bフレームを\u200B[生成:せいせい]する\u200Bサイズを\u200B[設定:せってい]できます\n\n[小:ちい]さいサイズは\u200B[速:はや]くなりますが、\u200B[生成:せいせい]フレームは\u200Bやわらかく\u200Bなります" } },
+    { ELanguage::German,   { "LSFG-Bildgröße (TV)", "Stelle die Größe ein, in der die Bildgenerierung im TV-Modus arbeitet. Eine kleinere Größe braucht weniger GPU-Zeit und macht die generierten Bilder weicher. Die Bilder des Spiels selbst ändern sich nicht." } },
+    { ELanguage::French,   { "Taille d'image LSFG (TV)", "Définit la taille à laquelle la génération d'images travaille en mode TV. Une taille plus petite demande moins de temps GPU et rend les images générées plus douces. Les images du jeu ne changent pas." } },
+    { ELanguage::Spanish,  { "Tamaño de fotograma LSFG (TV)", "Establece el tamaño al que trabaja la generación de fotogramas en modo TV. Un tamaño menor usa menos tiempo de GPU y hace los fotogramas generados más suaves. Los fotogramas del juego no cambian." } },
+    { ELanguage::Italian,  { "Dimensione fotogrammi LSFG (TV)", "Imposta la dimensione a cui lavora la generazione di fotogrammi in modalità TV. Una dimensione minore richiede meno tempo GPU e rende i fotogrammi generati più morbidi. I fotogrammi del gioco non cambiano." } }
+};
+
+// Sizes are shown as they are written in config.toml.
+CONFIG_DEFINE_ENUM_LOCALE(ELsfgFrameSize)
+{
 };
 
 // Japanese Notes: This localization should include furigana.

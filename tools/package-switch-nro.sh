@@ -18,7 +18,7 @@ version="${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_REVISION}"
 icon="UnleashedRecomp/res/switch_icon.jpg"
 [ -f "$icon" ] || icon="$DEVKITPRO/libnx/default_icon.jpg"
 
-"$DEVKITPRO/tools/bin/nacptool" --create "Unleashed Recompiled" "hedge-dev" "$version" "$out/UnleashedRecomp.nacp"
+"$DEVKITPRO/tools/bin/nacptool" --create "Unleashed Recompiled" "hedge-dev/ChanseyIsTheBest" "$version" "$out/UnleashedRecomp.nacp"
 
 cp "$elf" "$out/UnleashedRecomp.debug.elf"
 cp "$elf" "$out/UnleashedRecomp.stripped"

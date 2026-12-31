@@ -18,6 +18,11 @@ struct PushConstants
     float2 Scale;
     float2 ProceduralOrigin;
     float Outline;
+#ifdef UNLEASHED_DEKO3D
+    // The texture's index without the font's flag: a bindless handle has to come straight from a constant (Ryujinx cannot
+    // follow another one back and reads zeros), and the console masks nothing for each sample.
+    uint TextureIndex;
+#endif
 };
 
 Texture2D<float4> g_Texture2DDescriptorHeap[] : register(t0, space0);

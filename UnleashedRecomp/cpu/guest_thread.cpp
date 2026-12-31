@@ -8,6 +8,7 @@
 
 #if defined(__SWITCH__)
 #include <os/switch_cpu_profiler.h>
+#include <os/switch_memory_trail.h>
 #include <user/config.h>
 
 // Minimal libnx declarations (avoids pulling <switch.h> macros into this TU).
@@ -47,7 +48,7 @@ constexpr size_t TOTAL_SIZE = PCR_SIZE + TLS_SIZE + TEB_SIZE + STACK_SIZE;
 
 constexpr size_t TEB_OFFSET = PCR_SIZE + TLS_SIZE;
 
-GuestThreadContext::GuestThreadContext(uint32_t cpuNumber)
+GuestThreadContext::GuestThreadContext(uint32_t cpuNumber, uint32_t function)
 {
     assert(thread == nullptr);
 
@@ -67,10 +68,16 @@ GuestThreadContext::GuestThreadContext(uint32_t cpuNumber)
 
     assert(GetPPCContext() == nullptr);
     SetPPCContext(ppcContext);
+#ifdef UNLEASHED_RECOMP_PREDICTOR
+    os::switch_memory_trail::ThreadStarts(&ppcContext.trail, function);
+#endif
 }
 
 GuestThreadContext::~GuestThreadContext()
 {
+#ifdef UNLEASHED_RECOMP_PREDICTOR
+    os::switch_memory_trail::ThreadEnds(&ppcContext.trail);
+#endif
     g_userHeap.Free(thread);
 }
 
@@ -119,16 +126,16 @@ static void GuestThreadFunc(GuestThreadHandle* hThread)
     const int32_t pendingCore = hThread->pendingIdealCore.load(std::memory_order_acquire);
     if (pendingCore >= 0)
         ApplyIdealCore(threadGetCurHandle(), pendingCore);
+
+    // Named by the guest function the thread runs, which tells the game's threads apart. Before the wait: the stall
+    // watchdog's report then shows a thread that nobody has resumed too.
+    os::switch_cpu_profiler::RegisterCurrentThreadWithAddress("guest", hThread->params.function);
 #endif
     hThread->WaitUntilResumed();
 #if defined(__SWITCH__)
     pendingPriority = hThread->pendingHorizonPriority.load(std::memory_order_acquire);
     if (pendingPriority >= 0)
         svcSetThreadPriority(threadGetCurHandle(), static_cast<uint32_t>(pendingPriority));
-#endif
-#if defined(__SWITCH__)
-    // Named by the guest function the thread runs, which tells the game's threads apart.
-    os::switch_cpu_profiler::RegisterCurrentThreadWithAddress("guest", hThread->params.function);
 #endif
     GuestThread::Start(hThread->params);
 #if defined(__SWITCH__)
@@ -160,6 +167,8 @@ GuestThreadHandle::GuestThreadHandle(const GuestThreadParams& params)
     if (ret != 0) {
 #if defined(__SWITCH__)
         LOGFN_ERROR("pthread_create failed with error code 0x{:X}.", ret);
+        // (Also where test runs are read from: the game waits for this thread without end.)
+        fprintf(stderr, "[thread] a thread of the game could not be made: error 0x%X, function %08X\n", ret, params.function);
 #else
         fprintf(stderr, "pthread_create failed with error code 0x%X.\n", ret);
 #endif
@@ -210,6 +219,9 @@ void GuestThreadHandle::Suspend()
 
 void GuestThreadHandle::Resume()
 {
+    // Under the mutex: between the waiter's look at the flag and its sleep, a signal alone would find nobody asleep and be
+    // lost, and the thread (the game makes its loading threads suspended and resumes them at once) would sleep for ever.
+    std::lock_guard lock(suspendMutex);
     suspended.store(false, std::memory_order_release);
     suspendCv.notify_all();
 }
@@ -229,6 +241,12 @@ void GuestThreadHandle::WaitUntilResumed()
 uint32_t GuestThreadHandle::Wait(uint32_t timeout)
 {
     assert(timeout == INFINITE);
+#if defined(__SWITCH__)
+    // (Whether the game ever does this is not known: the time limit is not kept here, and the caller waits for the thread's end.)
+    static std::atomic<bool> s_told;
+    if (timeout != INFINITE && Config::SwitchLog && !s_told.exchange(true))
+        fprintf(stderr, "[thread] a wait of %u ms for a thread of the game (function %08X) has no time limit here\n", timeout, params.function);
+#endif
 
 #ifdef USE_PTHREAD
     if (threadCreated && !joined.exchange(true))
@@ -246,7 +264,7 @@ uint32_t GuestThread::Start(const GuestThreadParams& params)
     const auto procMask = (uint8_t)(params.flags >> 24);
     const auto cpuNumber = procMask == 0 ? 0 : 7 - std::countl_zero(procMask);
 
-    GuestThreadContext ctx(cpuNumber);
+    GuestThreadContext ctx(cpuNumber, params.function);
     ctx.ppcContext.r3.u64 = params.value;
 
     g_memory.FindFunction(params.function)(ctx.ppcContext, g_memory.base);

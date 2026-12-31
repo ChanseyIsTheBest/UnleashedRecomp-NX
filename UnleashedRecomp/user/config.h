@@ -65,15 +65,6 @@ enum class EChannelConfiguration : uint32_t
     Surround
 };
 
-enum class EGraphicsAPI : uint32_t
-{
-    Auto,
-#ifdef UNLEASHED_RECOMP_D3D12
-    D3D12,
-#endif
-    Vulkan
-};
-
 enum class EWindowState : uint32_t
 {
     Normal,
@@ -104,6 +95,55 @@ enum class EAntiAliasing : uint32_t
     MSAA2x = 2,
     MSAA4x = 4,
     MSAA8x = 8
+};
+
+// [Switch] On the finished scene, after AntiAliasing's MSAA, before it is enlarged and the interface is drawn.
+enum class EPostAntiAliasing : uint32_t
+{
+    Off,
+    FXAA,
+    SMAA,
+    CMAA2
+};
+
+// [Switch] What enlarges a scene that is smaller than the screen.
+enum class EUpscaler : uint32_t
+{
+    Nearest,
+    Bilinear,
+    FSR1,
+    MAKO
+};
+
+// The Switch build's frame generation (gpu/lsfg). The numbers are the renut ultimate base's renut_lsfg_mode, renut_lsfg_flow and sizes.
+enum class EFrameGeneration : int32_t
+{
+    Off = 0,
+    From30 = 1,
+    From25 = 2,
+    From20 = 3,
+    Dynamic = 4
+};
+
+enum class ELsfgNetwork : int32_t
+{
+    Performance,
+    Quality
+};
+
+enum class ELsfgFlow : int32_t
+{
+    Full = 1,
+    Half = 2,
+    Quarter = 4
+};
+
+enum class ELsfgFrameSize : int32_t
+{
+    x360 = 360,
+    x540 = 540,
+    x720 = 720,
+    x1080 = 1080
 };
 
 enum class EShadowResolution : int32_t

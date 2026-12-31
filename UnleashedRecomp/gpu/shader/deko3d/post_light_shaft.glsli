@@ -1,0 +1,15 @@
+// The game's light shafts (pixel shader 66578F29004F8FD0: eight places from the pixel towards the sun, each with its weight)
+// with the brightness multiplied in once at the end. c150 g_LightShaftSampleWeight[8], c166 and c167 g_LightShaftSunParam
+void main()
+{
+    vec2 place = texCoord0.xy;
+    vec2 off = place - c[166].xy;
+    vec2 towards = -(off * min(inversesqrt(dot(off, off)), FLT_MAX)) * vec2(1.0, c[166].z) * c[166].w;
+    vec4 sum = vec4(0.0);
+    for (int i = 0; i < 8; i++)
+    {
+        sum += read(0, place) * c[150 + i];
+        place += towards;
+    }
+    oC0 = sum * c[167].x;
+}

@@ -30,7 +30,13 @@ using Microsoft::WRL::ComPtr;
 #include <xxhash.h>
 #include <ankerl/unordered_dense.h>
 #include <ddspp.h>
+#ifdef UNLEASHED_RECOMP_BASE_CODE
+#include <ppc_base/ppc_recomp_shared.h>
+#elif defined(UNLEASHED_RECOMP_PPC_RULES)
+#include <ppc_rules/ppc_recomp_shared.h>
+#else
 #include <ppc/ppc_recomp_shared.h>
+#endif
 #include <toml++/toml.hpp>
 #include <zstd.h>
 #include <stb_image.h>
@@ -43,7 +49,6 @@ using Microsoft::WRL::ComPtr;
 #include <backends/imgui_impl_sdl2.h>
 #include <o1heap.h>
 #include <cstddef>
-#include <smolv.h>
 #include <set>
 #include <fmt/core.h>
 #include <list>

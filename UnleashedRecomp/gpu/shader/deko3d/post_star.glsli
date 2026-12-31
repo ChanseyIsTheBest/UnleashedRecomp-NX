@@ -1,0 +1,9 @@
+// The game's glare around bright places (pixel shaders 9FA5AACB5B14A226, 12 places, and 50700665A5F55DFE, 15): as they are.
+// c150 g_BloomStarSampleWeight, c166 g_BloomStarSampleOffset
+void main()
+{
+    vec4 sum = vec4(0.0);
+    for (int i = 0; i < PLACES; i++)
+        sum = read(0, texCoord0.xy + c[166 + i].xy) * c[150 + i] + sum;
+    oC0 = sum;
+}

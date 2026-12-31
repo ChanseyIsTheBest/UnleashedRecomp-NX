@@ -1,0 +1,27 @@
+// The game's depth of field, the sharp and the blurred picture mixed (pixel shaders 65325B9C7DA3DB04, with a mark for the sky in the
+// blurred picture's alpha, and FB79F59782376846), with the game's arithmetic in the game's order, so the same bits
+// (tools/deko3d/check_forms.py), but for a pixel in focus, whose sum is the sharp picture. c166 and c167 g_dofLerpScaleBias
+#define SHARE 0.941176474094390869140625 // 16/17
+
+void main()
+{
+    vec3 sharp = read(0, texCoord0.xy).xyz;
+    vec4 low = read(1, texCoord0.xy);
+    // For a blur of 0 the three ramps give what they add: here nothing of the blurred picture.
+    if (low.w == 0.0 && c[167].x >= 1.0 && c[167].y >= 1.0 && c[167].w <= 0.0)
+        oC0 = vec4(sharp, 1.0);
+    else
+    {
+        float blur = low.w;
+#ifdef DOF_SKY
+        if (blur > 254.0 / 255.0)
+            blur = (254.0 / 255.0 - blur) * 255.0 + 1.0;
+#endif
+        vec4 k = clamp(blur * c[166] + c[167], 0.0, 1.0);
+        float m = min(k.y, 1.0 - k.x), n = min(k.z, 1.0 - k.y);
+        float rest = 1.0 - ((m * SHARE + n) + k.w);
+        vec3 sum = k.w * low.xyz + rest * sharp;
+        sum = n * low.xyz + sum;
+        oC0 = vec4((sharp * SHARE) * m + sum, 1.0);
+    }
+}

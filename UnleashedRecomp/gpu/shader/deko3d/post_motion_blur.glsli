@@ -1,0 +1,77 @@
+// c24 g_ViewportSize, c150 g_BlurRate; sampColor, sampVelocityMap, sampZBuffer
+
+#ifdef UNSEEN
+// Whether nothing of this pixel is seen: it and the eight around it have the map's code for what stands still, whose share the target
+// keeps as 0 in its 8 bits, and the pass that lays this picture over the scene blends by the share, between four pixels at most. The
+// four pixels of a quad look at one corner each of the 16 around them.
+bool unseen(vec2 uv)
+{
+    vec2 corner = round(gl_FragCoord.xy * 0.5); // Of two pixels: the outer corner of each, in texels, is twice this.
+    corner = (corner + corner) * c[24].zw;
+#define codes(i) textureGather(sampler2D(dkh(floatBitsToUint(g[0][1]), floatBitsToUint(g[12][1]))), corner, i)
+    vec4 x = codes(0), y = codes(1), z = codes(2), w = codes(3);
+    const float none = 127.0 / 255.0;
+    float still = 0.0;
+    if (x.x == none && x.y == none && x.z == none && x.w == none && y.x == none && y.y == none && y.z == none && y.w == none &&
+        z.x == none && z.y == none && z.z == none && z.w == none && w.x == none && w.y == none && w.z == none && w.w == none)
+        still = 1.0;
+    still = still - abs(dFdxFine(still));
+    still = still - abs(dFdyFine(still));
+    // The code is 1.5e-5 and not 0: below this rate its share is less than half of 1/255. And the pixels must be the map's texels:
+    // this one's place in the map (g[18].zw: its size, from the renderer) is its place in the target, and c24.zw is one over that size.
+    vec2 aside = abs(uv * g[18].zw - gl_FragCoord.xy), other = abs(c[24].zw * g[18].zw - 1.0);
+    return still == 1.0 && c[150].x * (c[24].x + c[24].y) < 1015.0 && aside.x < 0.2 && aside.y < 0.2 && other.x < 0.0001 && other.y < 0.0001;
+}
+#endif
+
+void main()
+{
+    vec2 uv = texCoord0.xy;
+#ifdef UNSEEN
+    if (unseen(uv))
+        oC0 = vec4(0.0);
+    else
+#endif
+    {
+    vec4 velocity = read(1, uv);
+    vec2 v = (velocity.yw * 0.0039215688593685626983642578125 + velocity.xz) * 2.0 - 1.0;
+    float share = c[150].x * clamp(0.125 * dot(abs(v), c[24].xy), 0.0, 1.0);
+    // The map's code for what stands still (it has none for 0: this is 1.5e-5). The eight places are within a fiftieth of a texel.
+    bool still = max(abs(v.x), abs(v.y)) < 2e-5;
+#ifdef EVERY_PLACE
+    // That can still reach over a texel's edge: all eight are taken for certain only where the four depths around are alike.
+    if (still)
+    {
+        vec4 near = textureGather(sampler2D(dkh(floatBitsToUint(g[0][2]), floatBitsToUint(g[12][2]))), uv);
+        vec2 low = min(near.xy, near.zw), high = max(near.xy, near.zw);
+        still = max(high.x, high.y) - min(low.x, low.y) < 0.009;
+    }
+#else
+    still = still || share < 0.498 / 255.0; // And where the share, which the target keeps in 8 bits, is 0.
+#endif
+    if (still)
+    {
+#ifdef EVERY_PLACE
+        vec3 sum = read(0, uv).xyz;
+        for (int i = 1; i <= 7; i++)
+            sum += read(0, (v * float(i)) * 0.14285714924335479736328125 + uv).xyz;
+        oC0 = vec4(sum * 0.125, share);
+#else
+        oC0 = vec4(read(0, v * 0.5 + uv).xyz, share); // Their mean is the colour in their middle.
+#endif
+    }
+    else
+    {
+        float nearest = 0.9900000095367431640625 - read(2, uv).x;
+        vec4 sum = vec4(read(0, uv).xyz, 1.0);
+        for (int i = 1; i <= 7; i++)
+        {
+            vec2 place = (v * float(i)) * 0.14285714924335479736328125 + uv;
+            vec3 colour = read(0, place).xyz;
+            float taken = (1.0 - read(2, place).x) >= nearest ? 1.0 : 0.0;
+            sum += vec4(colour * taken, taken);
+        }
+        oC0 = vec4(sum.xyz * (1.0 / sum.w), share * clamp(sum.w - 1.0, 0.0, 1.0));
+    }
+    }
+}

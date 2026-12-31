@@ -2,6 +2,7 @@
 
 #if defined(__SWITCH__)
 
+#include <atomic>
 #include <cstdint>
 
 // 32-bit blocking wait/notify on arbitrary addresses, built on Horizon's
@@ -30,12 +31,20 @@ extern "C"
     uint32_t threadGetCurHandle(void);
 }
 
+namespace os::switch_cpu_profiler
+{
+    extern std::atomic<bool> g_countCores;
+    void CountCoreNow();
+}
+
 inline void SwitchAtomicWait32(void* address, uint32_t undesired)
 {
     constexpr uint32_t ARBITRATION_WAIT_IF_EQUAL = 2;
     constexpr int64_t SAFETY_TIMEOUT_NS = 1'000'000; // 1ms
     svcWaitForAddress(address, ARBITRATION_WAIT_IF_EQUAL,
                       static_cast<int64_t>(undesired), SAFETY_TIMEOUT_NS);
+    if (os::switch_cpu_profiler::g_countCores.load(std::memory_order_relaxed)) [[unlikely]]
+        os::switch_cpu_profiler::CountCoreNow();
 }
 
 inline void SwitchAtomicNotifyOne32(void* address)

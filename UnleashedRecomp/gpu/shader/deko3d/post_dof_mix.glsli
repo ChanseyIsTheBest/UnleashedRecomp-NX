@@ -1,0 +1,15 @@
+// The game's depth of field, the sharp and the blurred picture mixed (pixel shaders 65325B9C7DA3DB04, with a mark for the sky
+// in the blurred picture's alpha, and FB79F59782376846). c166 and c167 g_dofLerpScaleBias; g_Source, g_SourceLow
+void main()
+{
+    vec3 sharp = read(0, texCoord0.xy).xyz;
+    vec4 low = read(1, texCoord0.xy);
+#ifdef DOF_SKY
+    low.w = low.w > 254.0 / 255.0 ? 255.0 - low.w * 255.0 : low.w;
+#endif
+    vec3 k = clamp(low.www * c[166].yzw + c[167].yzw, 0.0, 1.0);
+    // The game adds sharp * (16/17 m), blurred * n, blurred * k.w and sharp * (1 - 16/17 m - n - k.w), m = min(k.y, 1 - k.x),
+    // n = min(k.z, 1 - k.y): the two sharp parts are sharp * (1 - n - k.w), and m falls out.
+    float share = min(k.y, 1.0 - k.x) + k.z;
+    oC0 = vec4(low.xyz * share + sharp * (1.0 - share), 1.0);
+}

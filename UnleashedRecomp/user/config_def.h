@@ -276,6 +276,15 @@ CONFIG_DEFINE_HIDDEN("Switch", int32_t, SwitchTestLateWakeMs, 0);
 // The game thread's batches of render commands go to the render thread as the buffer they were written in (the
 // render thread runs them there and gives the buffer back), not copied into the queue and out of it again.
 CONFIG_DEFINE_HIDDEN("Switch", bool, SwitchZeroCopyBatches, true);
+// Those batches lie one behind the other in one ring of 32,768 commands (the base's ports 1630 and 1633) instead of in 32 buffers: with the
+// natives the game's thread runs further ahead than these hold, and then copied every command into the queue after all. [ring]
+CONFIG_DEFINE_HIDDEN("Switch", bool, SwitchCommandRing, true);
+// A draw and a state are written where the render thread reads them, not on the stack first, and the memory for the next ones is made ready
+// ahead (the base's ports 1419, 1633 and 1639). The same commands in the same order. [inplace]
+CONFIG_DEFINE_HIDDEN("Switch", bool, SwitchCommandsInPlace, true);
+// With PlayStation button pictures: whether a texture has one is asked of a small table, not of the texture's own record in memory. Off: on and off
+// in turn on the console showed no gain (2 January 2027). [patched]
+CONFIG_DEFINE_HIDDEN("Switch", bool, SwitchPatchedTextureTable, false);
 // Measurement: where the registered threads spend CPU time, sampled every 2 ms and written to stderr.log
 // every 30 s as code addresses (tools/switch-cpu-profile.py names them). Per-thread CPU use is printed
 // with the GPU pass profiler report either way.
@@ -673,6 +682,8 @@ CONFIG_DEFINE_HIDDEN("Switch", bool, SwitchLeanCriticalSectionLeave, true);
 // The verify modes (SwitchVerifyMessageDispatch, SwitchVerifyNativeHotFunctions, SwitchVerifyNativeAudio) compare one
 // call in this many (1 = every call, as in round 11, which was too slow to reach a stage).
 CONFIG_DEFINE_HIDDEN("Switch", int32_t, SwitchVerifyEvery, 1);
+// The build that checks the scene's natives (NATIVE_GUARD=1) begins so many seconds after the first of them was called.
+CONFIG_DEFINE_HIDDEN("Switch", int32_t, SwitchVerifyAfterSeconds, 0);
 // CPU sampler: frames whose game-thread work took at least this many milliseconds get their own report, with every
 // sample of the game thread in them (running or waiting) and its callers (0 = off).
 CONFIG_DEFINE_HIDDEN("Switch", int32_t, SwitchSlowFrameProfileMs, 0);
@@ -688,6 +699,11 @@ CONFIG_DEFINE_HIDDEN("Switch", bool, SwitchRenderWalkPrefetch, true);
 // The light field's cell sample (decode 8 records, blend them) as native code with one flush-to-zero section instead of
 // two FPCR writes per helper call; the last blend stays the recompiled one (patches/native_hot_patches.cpp).
 CONFIG_DEFINE_HIDDEN("Switch", bool, SwitchNativeLightField, true);
+
+// The scene's natives (patches/natives/, docs/SWITCH-DEKO3D.md): functions of the game's thread rewritten by hand from what they compute, with the game's
+// own results bit for bit. Off: the recompiled ones. SwitchNativeSceneOff "82XXXXXX 82YYYYYY" turns single ones off.
+CONFIG_DEFINE_HIDDEN("Switch", bool, SwitchNativeScene, true);
+CONFIG_DEFINE_HIDDEN("Switch", std::string, SwitchNativeSceneOff, "");
 // A buffer or texture lock waits only until the render thread has copied that object's earlier unlocks, instead of for
 // the whole tail of the previous Present (gpu/video.cpp, WaitForPendingUnlocks).
 CONFIG_DEFINE_HIDDEN("Switch", bool, SwitchPerResourceLockWait, true);
@@ -742,6 +758,8 @@ CONFIG_DEFINE_HIDDEN("Switch", bool, SwitchNativeMoppVm, true);
 CONFIG_DEFINE_HIDDEN("Switch", bool, SwitchSceneGraphPrefetch, true);
 // The UI modifier cache with 4,096 two-way entries instead of 512 direct-mapped ones (patches/aspect_ratio_patches.cpp).
 CONFIG_DEFINE_HIDDEN("Switch", bool, SwitchLargeModifierCache, true);
+// The first three threads that look a modifier up have a large cache each, not the first alone: that one need not be the game's.
+CONFIG_DEFINE_HIDDEN("Switch", bool, SwitchModifierCaches, true);
 
 // ---- Round 15 GPU changes. Each is exact; on by default since round 15 was played (2026-10-02: 39.7 vs 37.7 FPS, same route).
 // Resolve copies that nothing reads before they are fully rewritten draw nothing: each copy's vertex shader reads a word

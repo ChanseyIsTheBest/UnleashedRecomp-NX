@@ -427,4 +427,5 @@ dist/switch/
 UnleashedRecompLib/ppc_rules/
 UnleashedRecompLib/ppc_rules.work/
 UnleashedRecompLib/ppc_base/
+UnleashedRecompLib/ppc_guard/
 /pgo-deko3d/

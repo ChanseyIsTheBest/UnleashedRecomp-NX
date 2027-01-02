@@ -4,7 +4,7 @@
 
 <p align=center>Sonic Unleashed (Xbox 360) on the Nintendo Switch, as homebrew: the Switch port of
 <a href="https://github.com/hedge-dev/UnleashedRecomp">Unleashed Recompiled</a>.<br>
-Version 2.0.0 by hedge-dev/ChanseyIsTheBest.</p>
+Version 2.0.1 by hedge-dev/ChanseyIsTheBest.</p>
 
 ## Install
 
@@ -32,6 +32,8 @@ Start it as an application, not from the album: there a program gets too little 
   the left stick's dead zone.
 - Unleashed Recompiled's own additions: achievements, the menus in the game's six languages, and Xbox or PlayStation button
   icons.
+- 23 of the busiest functions of the game's main thread are written by hand for the Switch's processor, checked against the
+  game's own code on the console.
 - The code generator, the machine-made copies of the busiest functions and the memory predictor of
   [renut_nx_ultimate_base](https://github.com/ChanseyIsTheBest/renut_nx_ultimate_base).
 - Built with PGO and LTO, trained on the console; no log files unless `SwitchLog` is on.

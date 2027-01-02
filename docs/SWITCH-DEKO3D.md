@@ -967,7 +967,7 @@ over calls), none wrong.
 
 The third form of the game's code, and the one that takes everything: the base's own generator (`rexglue`) reads the executable, the base's whole
 chain (`tools/post_codegen.py`, about 130 steps, unchanged) works on the result, and the functions that the console's and the emulator's profiles
-name (`UnleashedRecompLib/config/machine_copies.txt`, 760 of 66,840) get a machine copy each: a second form of the function made for speed, with its
+name (`UnleashedRecompLib/config/machine_copies.txt`, 1,758 of 66,840 since 2 January 2027, 760 before) get a machine copy each: a second form of the function made for speed, with its
 registers and stack in locals and the small functions it calls written into it. The copies are **in place**, as in the base: the copy *is* the
 function (a strong symbol over the generated form, which stays as `__imp__`), so nothing looks an address up and no hook stands between.
 
@@ -1037,6 +1037,118 @@ gains from some 4 bytes on, and from about 11 if the caller waits for its result
 bytes passed, has said how far the game's searches go: a native has to cost at most 80 % of the generated code.
 
 The other games' own natives do not apply: none in the library is of this engine, of Havok or of CRI's libraries.
+
+### The scene's natives (`SwitchNativeScene`, on)
+
+Twenty-three functions of the game's main thread written by hand for this processor (`UnleashedRecomp/patches/natives/`, one file each, each starting with what the
+function does, where its time went and what is done differently): the walk through the terrain, a material's constants for both shaders, models, the light
+field, the scene graph, culling by range and by view, and the 2D pictures' matrices and textures. They give what the game's code gives, to the bit.
+
+| | |
+| --- | --- |
+| `SwitchNativeScene` | off: the game's own code runs (the plain form: a function with a native has no machine copy) |
+| `SwitchNativeSceneOff` | some of them only, by address: `82E1A258 830C2F48` |
+| `tools/native_lists.py` | makes the lists from the files' first lines; to be run after a file came, went or changed its first line |
+| `NATIVE_GUARD=1 tools/deko3d/build.sh` | the checker: each call is run twice on the same live state, by the game's code and by the native, and all they wrote is compared; `[native]` in `stderr.log` |
+| `tools/native_guard.py` | makes the game's code for the checker, with every store noted |
+
+A function with a native is one that the port replaces: the base's generator has to know it **before** it makes the code (`port_hooks.py` reads the macros), or a copy
+of a caller runs the game's code past it.
+
+**Time on the console** (2 January 2027; Rooftop Run by night, standing where it starts; handheld, one session, the same clocks; plain builds without PGO and LTO;
+four blocks of 30 seconds each; the same draws a frame in all three):
+
+| main thread, ms a frame | 2.0.0's code | and 978 machine copies more | and the natives |
+| --- | --- | --- | --- |
+| all of it | 21.30 | 21.33 | **17.36** |
+| the terrain's walk | 3.10 | 3.07 | 2.44 |
+| a material for the pixel shader | 2.04 | 2.02 | 0.94 |
+| a material for the vertex shader | 0.38 | 0.40 | 0.32 |
+| a light into the shader | 0.23 | 0.12 | 0.00 |
+| models | 0.51 | 0.60 | 0.40 |
+| the light field | 0.15 | 0.14 | 0.12 |
+| the scene graph's walk | 0.62 | 0.58 | 0.48 |
+| a node's matrix | 0.26 | 0.26 | 0.15 |
+| a bundle's parts drawn | 0.09 | 0.10 | 0.10 |
+| culling by range | 0.55 | 0.63 | 0.36 |
+| culling by view | 0.34 | 0.34 | 0.29 |
+| 2D: matrix, corners, colours | 0.41 | 0.37 | 0.12 |
+| 2D: which piece of a texture | 0.18 | 0.19 | 0.05 |
+
+The picture still comes every 21.6 ms there, for the GPU needs that long: the gain is room, not pictures, until the GPU is faster. Two runs of the same code differ by up
+to 0.08 ms in one of these lines. The 978 copies (every function that the recording named and that had none) changed nothing that can be measured.
+
+**Checked** (the checker on the console: town, world map, Rooftop Run by day and by night): each of them was seen running; about 400,000 calls a run compared, none
+different. Of `82E1BD30` only the calls are compared, as what it draws cannot be drawn twice; it is a loop of ten lines. `830C28C8` hands some 100 calls a minute back.
+
+What the console said that no counting had:
+
+* A 2D picture that takes its parent's turn and scale whole has no matrices of its own. The first form handed three calls in four back for that.
+* The game's sine of 0 is that 0 with its sign. The checker found the other sign in one call of 300.
+* Searching for all names side by side down to the bottom of the map lost to the copy (0.64 ms for 0.40). Remembering the way and looking at it again wins.
+* Half of the night's pieces hang in two leaves of the culling tree: a list to search for them cost 0.21 ms. They are looked up now.
+* A native for an object's lights and light field (82E1DB40) never won, 0.22 ms for the copy's 0.19, and is out.
+
+**Eight more, for the dearest machine copies that were left** (2 January 2027, the same spot and the same draws a frame; before: the two runs without them; each line with
+all that was written into it):
+
+| main thread, ms a frame | before | now | |
+| --- | --- | --- | --- |
+| the walk over a 2D scene's casts, with the two 2D natives above (`830C38A0`) | 0.52 | 0.33 | 63 % |
+| units updated one after the other, and in parallel (`82E6C180`, `82E6C0B8`) | 0.23 | 0.18 | 76 % |
+| a name looked up in a map (`82E0F160`, the comparing of names within) | 0.24 | 0.18 | 74 % |
+| a skeleton's animation controls (`82FB9C48`, with `82FBCF80`) | 0.16 | 0.12 | 75 % |
+| a ray through Havok's sweep and prune (`82F72C28`) | 0.14 | 0.08 | 60 % |
+| a keyframed body (`82F55CD0`) | 0.11 | 0.05 | 47 % |
+| a polygon cut by a plane (`82498568`) | 0.10 | 0.03 | 28 % |
+| all of the main thread, with what the port's own code saved (below) | 17.36 | **16.34** | |
+
+Two of the ten that were looked at got none: `82BC61F8` (the Werehog's fur: no 16 bytes of it take more than 7 %) and `82FBA8C8` (animations sampled and blended: asking ahead
+would have brought it to about 80 %; more needs the three blending functions written anew).
+
+What the checker said about these: `82F55CD0` and `82F72C28` left out words that the originals write into their caller's frame (the arguments' own places, `r1+20` and on); no
+caller reads them, they are written now. It names only the first difference of a call, so one like that is mended before the rest can be believed. The checker itself learned
+three things: memory of its own where the game asks the system for a new block (`822C0328`), to begin late (`SwitchVerifyAfterSeconds`: the menus at their usual speed), and to
+follow a ray into every shape, a mesh's tree and back to who asked. It must never follow the pool's lock (`82E03268`, `82E032A0`): the system's lock is not undone with the rest,
+it stayed taken and the game stood still.
+
+In the night stage, standing, walking and hitting: no difference in any of the 23. Compared to their end there: `82498568` 14,131 calls, `82F55CD0` 11,571, `830C38A0` 5,754, `82FB9C48` 274,
+`82F72C28` 176 (30 more up to a mesh's triangles; on the PC 60,000 made-up worlds), `82E6C180` and `82E6C0B8` 3,513 each (town and map; in the stage up to the units' own code).
+
+**The machine copies** were run against their originals in the same stage (`BASE_CODE=3`; its report is in `UnleashedRecomp.log`): 1,372 of 1,674 reached, 925,000 calls compared,
+none different.
+
+**2.0.1 against 2.0.0**, both as released (PGO and LTO, each with a training run of its own), one after the other on one console at the same clocks, the same spot: the main
+thread needs 6.8 ms of a frame's 20 for 8.2 (17 % less), the render thread 4.3 for 4.5. The GPU sets the pace there (20 ms in both). The clocks were higher than in the tables
+above: the two must not be compared with them.
+
+### The port's own code on the game's thread (`SwitchCommandRing`, `SwitchCommandsInPlace`, `SwitchModifierCaches`, on)
+
+The base has about 50 changes that take its own code off the thread that draws. They were written for another host, so none could be copied; this is what came of each kind:
+
+| the base's | about | here |
+| --- | --- | --- |
+| a draw's way to the render thread (ports 1410-1420, 1568, 1630-1654) | 23 | batches, a queue token and buffers handed over whole were there; now one ring, commands written in place, memory asked for ahead |
+| states and textures (1401-1409, 1569, 1643-1648) | 11 | states and samplers that did not change were already left out; now written in place as well |
+| locks, waits, events (1170, 1178, 1588, 1670-1699, 1911-1913) | 17 | the port's own short forms do the same; nothing taken |
+
+- **The ring.** Commands went over in 32 buffers of 512. Since the natives the game's thread is ahead of the render thread by more than these hold, and each batch that found none was copied
+  into the queue and out again. Now one ring of 32,768 commands (1.3 MB); with no room in it, the old way.
+- **In place.** A state or a draw was built on the stack and then copied into the batch.
+- **The lookups of 2D modifiers** have a large cache each for the first three threads that ask. There was one, for the first, which was not the game's.
+- **`SwitchPatchedTextureTable`** (off): a small table says whether a texture has a PlayStation picture. No gain.
+
+**Time on the console** (2 January 2027; Rooftop Run by night, standing where it starts; plain build; on and off in turn, each time against the phases beside it):
+
+| off | pairs | game's thread | render thread |
+| --- | --- | --- | --- |
+| `noring` | 6 | +0.36 ms (+0.24 to +0.85) | +0.91 ms |
+| `noinplace` | 6 | +0.02 ms (-0.21 to +0.45) | +0.05 ms |
+| `nopatched` | 5 | -0.01 ms (-0.16 to +0.43) | +0.19 ms |
+| all three | 6 | +0.68 ms (+0.36 to +2.41) | +0.99 ms |
+
+Writing in place shows nothing by itself; it stays, being the shorter way with the same commands. The lookups went from 0.17 to 0.09 ms between two runs (they have no phase). All of the port's
+code on that thread: 3.26 ms before, 2.67 in this run, a quarter of which had the ring off. The frame is not shorter for it: here the GPU needs 21.6 ms.
 
 ### The memory predictor (`UNLEASHED_RECOMP_SWITCH_PREDICTOR`, off)
 

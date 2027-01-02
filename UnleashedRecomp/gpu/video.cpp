@@ -729,6 +729,7 @@ static std::atomic<uint64_t> g_profilerStatesSkipped;
 
 #include <gpu/scene_passes.h>
 #include <gpu/lean_streams.h>
+#include <patches/native_scene.h>
 #include <gpu/unseen_walk.h>
 #include <gpu/walk_judge.h>
 
@@ -1671,6 +1672,9 @@ struct PostSwitches
     bool cmaa2Gathered = false;
     bool sceneOnly = false; // LSFG's (scene_only.inl).
     bool steps = false; // PassProfilerStep.
+    bool commandRing = false; // (The game's thread's: g_commandRing and the two beside it.)
+    bool commandsInPlace = false;
+    bool patchedTextureTable = false;
 };
 static PostSwitches g_post;
 
@@ -1724,7 +1728,13 @@ static constexpr std::pair<std::string_view, bool PostSwitches::*> POST_SWITCH_N
     { "fxaaorder", &PostSwitches::fxaaOrdered }, { "smaaone", &PostSwitches::smaaCopyWithEdges }, { "smaaedges", &PostSwitches::smaaShortEdges },
     { "smaaboth", &PostSwitches::smaaBothEnds }, { "cmaafew", &PostSwitches::cmaa2FewRegisters },
     { "cmaagather", &PostSwitches::cmaa2Gathered }, { "steps", &PostSwitches::steps }, { "lsfgui", &PostSwitches::sceneOnly },
+    { "ring", &PostSwitches::commandRing }, { "inplace", &PostSwitches::commandsInPlace }, { "patched", &PostSwitches::patchedTextureTable },
 };
+
+#if defined(__SWITCH__)
+// How the game's thread sends its commands (SwitchCommandRing, SwitchCommandsInPlace, SwitchPatchedTextureTable). Any of them may change between two commands.
+static std::atomic<bool> g_commandRing{ false }, g_commandsInPlace{ false }, g_patchedTextureTable{ false };
+#endif
 
 // SwitchSceneScale as it is in effect (deko3d_scene_scale.h): read by both threads, changed by the game's, which makes its
 // targets anew then.
@@ -1772,6 +1782,11 @@ static void ReadPostSwitches()
     g_post.cmaa2Gathered = Config::SwitchCmaa2GatheredEdges;
     g_post.steps = Config::SwitchGpuPassSteps;
     g_post.sceneOnly = Config::SwitchLsfgSceneOnly;
+#if defined(__SWITCH__)
+    g_post.commandRing = Config::SwitchCommandRing;
+    g_post.commandsInPlace = Config::SwitchCommandsInPlace;
+    g_post.patchedTextureTable = Config::SwitchPatchedTextureTable;
+#endif
 
     for (const std::string& name : g_gpuPhasePostSwitches)
     {
@@ -1787,6 +1802,9 @@ static void ReadPostSwitches()
     }
     g_post.toneMapHeld |= g_post.toneMapTiles64 || g_post.toneMapTiles128;
 #if defined(__SWITCH__)
+    g_commandRing.store(g_post.commandRing, std::memory_order_relaxed);
+    g_commandsInPlace.store(g_post.commandsInPlace, std::memory_order_relaxed);
+    g_patchedTextureTable.store(g_post.patchedTextureTable, std::memory_order_relaxed);
     os::switch_memory_trail::SetAsking(g_post.memoryTrail);
 #endif
 }
@@ -3155,8 +3173,10 @@ struct RenderCommand
 #if defined(__SWITCH__)
         struct
         {
-            RenderCommandBatch* batch;
+            RenderCommandBatch* batch; // nullptr: a stretch of g_renderCommandRing, free again up to `end` once it has run.
             uint32_t count;
+            uint32_t end;
+            const RenderCommand* commands;
         } executeCommandBatch;
 
         struct
@@ -3406,6 +3426,34 @@ struct RenderCommandBatchPool
 static RenderCommandBatchPool g_renderCommandBatchPool;
 static bool g_zeroCopyBatches = false;
 
+// [Switch] SwitchCommandRing: the batches one behind the other in one ring. Places are counted on without end; a batch begins at a multiple of
+// eight commands (five whole cache lines) and never wraps: the ring is longer by one batch than it counts. Two threads, one word between them.
+struct RenderCommandRing
+{
+    static constexpr uint32_t SIZE = 32768, STEP = 8; // (A frame of a full stage has about 15,000.)
+    alignas(64) RenderCommand commands[SIZE + RENDER_COMMAND_BATCH_SIZE];
+    alignas(64) std::atomic<uint32_t> done{ 0 }; // All before it has run (render thread).
+    alignas(64) uint32_t next = 0;               // Where the batch at hand begins (D3D thread).
+    uint32_t seen = 0;                           // `done` as it was last looked at.
+
+    // The place for a whole batch, nullptr while the render thread is a ring behind.
+    RenderCommand* Place()
+    {
+        if (next + RENDER_COMMAND_BATCH_SIZE - seen > SIZE)
+        {
+            seen = done.load(std::memory_order_acquire);
+            if (next + RENDER_COMMAND_BATCH_SIZE - seen > SIZE)
+                return nullptr;
+        }
+        return commands + next % SIZE;
+    }
+
+    // Where the batch that holds `count` commands ends.
+    uint32_t Close(uint32_t count) { return next += (count + STEP - 1) & ~(STEP - 1); }
+};
+
+static RenderCommandRing g_renderCommandRing;
+
 // [Switch] Round 9, SwitchSkipDeadCopies. What the render thread has taken from the queue but not processed
 // yet, in order: the rest of the batch it is in (the command being processed is batch[batchNext - 1]), then
 // window[head, tail) (batches in it still to be expanded). The render loop processes from here; the
@@ -3531,7 +3579,7 @@ static bool WalkQueuedCommands(Visit&& visit, const bool& mayWait, uint32_t& wai
             const auto& args = cmd.executeCommandBatch;
             for (uint32_t k = 0; k < args.count; k++)
             {
-                if (visit(args.batch->commands[k]))
+                if (visit(args.commands[k]))
                     return true;
             }
             continue;
@@ -3687,6 +3735,7 @@ struct DeferredRenderCommands
     RenderCommand storage[RENDER_COMMAND_BATCH_SIZE];
     RenderCommand* commands = storage;
     RenderCommandBatch* batch = nullptr;
+    bool ring = false; // `commands` is a place in g_renderCommandRing (SwitchCommandRing).
 #else
     RenderCommand commands[128];
 #endif
@@ -3741,8 +3790,26 @@ static void FlushDeferredRenderCommands()
     if (deferred.count != 0)
     {
 #if defined(__SWITCH__)
+        // SwitchCommandRing: the stretch of the ring goes to the render thread as it is.
+        if (deferred.ring)
+        {
+            RenderCommand cmd;
+            cmd.type = RenderCommandType::ExecuteCommandBatch;
+            cmd.executeCommandBatch.batch = nullptr;
+            cmd.executeCommandBatch.count = deferred.count;
+            cmd.executeCommandBatch.end = g_renderCommandRing.Close(deferred.count);
+            cmd.executeCommandBatch.commands = deferred.commands;
+            if (g_renderQueueTokenEnabled)
+                g_renderQueue.enqueue(g_renderQueueToken, cmd);
+            else
+                g_renderQueue.enqueue(cmd);
+
+            deferred.ring = false;
+            deferred.commands = deferred.storage;
+            deferred.count = 0;
+        }
         // SwitchZeroCopyBatches: the buffer itself goes to the render thread, the D3D thread takes the next one.
-        if (deferred.batch != nullptr)
+        else if (deferred.batch != nullptr)
         {
             if (RenderCommandBatch* next = g_renderCommandBatchPool.Take())
             {
@@ -3750,6 +3817,7 @@ static void FlushDeferredRenderCommands()
                 cmd.type = RenderCommandType::ExecuteCommandBatch;
                 cmd.executeCommandBatch.batch = deferred.batch;
                 cmd.executeCommandBatch.count = deferred.count;
+                cmd.executeCommandBatch.commands = deferred.batch->commands;
                 if (g_renderQueueTokenEnabled)
                     g_renderQueue.enqueue(g_renderQueueToken, cmd);
                 else
@@ -3758,11 +3826,12 @@ static void FlushDeferredRenderCommands()
                 deferred.batch = next;
                 deferred.commands = next->commands;
                 deferred.count = 0;
-                return;
             }
         }
 
-        if (g_renderQueueTokenEnabled)
+        if (deferred.count == 0)
+            ; // (Gone as it is.)
+        else if (g_renderQueueTokenEnabled)
             g_renderQueue.enqueue_bulk(g_renderQueueToken, deferred.commands, deferred.count);
         else
 #endif
@@ -3771,6 +3840,21 @@ static void FlushDeferredRenderCommands()
     }
 
 #if defined(__SWITCH__)
+    // Every batch asks the ring first; a buffer of the pool that is at hand stays there for when it is asked for again.
+    if (!deferred.ring && g_commandRing.load(std::memory_order_relaxed))
+    {
+        if (RenderCommand* place = g_renderCommandRing.Place())
+        {
+            deferred.ring = true;
+            deferred.commands = place;
+            return;
+        }
+    }
+    if (deferred.ring)
+        return;
+    if (deferred.batch != nullptr)
+        deferred.commands = deferred.batch->commands;
+
     // The first buffer (or one again after the pool ran out while in the storage).
     if (g_zeroCopyBatches && deferred.batch == nullptr)
     {
@@ -3884,6 +3968,40 @@ static void EnqueueRenderCommand(const RenderCommand& cmd, bool flush = false)
 }
 
 #if defined(__SWITCH__)
+// [Switch] SwitchCommandsInPlace: where this thread's next command goes, nullptr where it has to be built first (another thread than the D3D
+// thread, or switched off). The lines that the next ones will be written to are asked for: a store that lets the batch go waits for all before it.
+[[gnu::always_inline]] static inline RenderCommand* NextCommandPlace()
+{
+    if (!g_commandsInPlace.load(std::memory_order_relaxed) || !ShouldBatchRenderCommands())
+        return nullptr;
+
+    auto& batch = g_deferredRenderCommands;
+    if (batch.count == RenderCommandBatchCapacity()) [[unlikely]]
+        FlushDeferredRenderCommands();
+
+    RenderCommand* place = batch.commands + batch.count++;
+    __builtin_prefetch(place + 7, 1, 3);
+    return place;
+}
+#endif
+
+// A command that `fill` writes, sent without a flush. (fill sends nothing itself.)
+template<typename TFill>
+[[gnu::always_inline]] static inline void SendRenderCommand(TFill&& fill)
+{
+#if defined(__SWITCH__)
+    if (RenderCommand* place = NextCommandPlace()) [[likely]]
+    {
+        fill(*place);
+        return;
+    }
+#endif
+    RenderCommand cmd;
+    fill(cmd);
+    EnqueueRenderCommand(cmd);
+}
+
+#if defined(__SWITCH__)
 #include <gpu/unseen_state.inl>
 #endif
 
@@ -3897,11 +4015,12 @@ static void SetRenderState(GuestDevice* device, uint32_t value)
         return;
 #endif
 
-    RenderCommand cmd;
-    cmd.type = RenderCommandType::SetRenderState;
-    cmd.setRenderState.type = TType;
-    cmd.setRenderState.value = value;
-    EnqueueRenderCommand(cmd);
+    SendRenderCommand([&](RenderCommand& cmd)
+    {
+        cmd.type = RenderCommandType::SetRenderState;
+        cmd.setRenderState.type = TType;
+        cmd.setRenderState.value = value;
+    });
 }
 
 static void SetRenderStateUnimplemented(GuestDevice* device, uint32_t value)
@@ -6915,7 +7034,8 @@ void Video::Present()
 {
 #if defined(__SWITCH__)
     g_phaseThreads[0].store(threadGetCurHandle(), std::memory_order_relaxed);
-    g_phasePresents.fetch_add(1, std::memory_order_relaxed);
+    if (g_phasePresents.fetch_add(1, std::memory_order_relaxed) % 1800 == 1799)
+        ReportSceneNatives(); // (patches/native_scene.h: what the natives refused, and the checked build's result)
     UnseenPresent();
     os::switch_cpu_profiler::FrameWorkEnd();
     auto frameTimeLap = std::chrono::steady_clock::now();
@@ -7912,15 +8032,16 @@ static void SetDefaultViewport(GuestDevice* device, GuestSurface* surface)
 {
     if (surface != nullptr)
     {
-        RenderCommand cmd;
-        cmd.type = RenderCommandType::SetViewport;
-        cmd.setViewport.x = 0.0f;
-        cmd.setViewport.y = 0.0f;
-        cmd.setViewport.width = float(surface->width);
-        cmd.setViewport.height = float(surface->height);
-        cmd.setViewport.minDepth = 0.0f;
-        cmd.setViewport.maxDepth = 1.0f;
-        EnqueueRenderCommand(cmd);
+        SendRenderCommand([&](RenderCommand& cmd)
+        {
+            cmd.type = RenderCommandType::SetViewport;
+            cmd.setViewport.x = 0.0f;
+            cmd.setViewport.y = 0.0f;
+            cmd.setViewport.width = float(surface->width);
+            cmd.setViewport.height = float(surface->height);
+            cmd.setViewport.minDepth = 0.0f;
+            cmd.setViewport.maxDepth = 1.0f;
+        });
 
         device->viewport.x = 0.0f;
         device->viewport.y = 0.0f;
@@ -7933,10 +8054,11 @@ static void SetDefaultViewport(GuestDevice* device, GuestSurface* surface)
 
 static void SetRenderTarget(GuestDevice* device, uint32_t index, GuestSurface* renderTarget) 
 {
-    RenderCommand cmd;
-    cmd.type = RenderCommandType::SetRenderTarget;
-    cmd.setRenderTarget.renderTarget = renderTarget;
-    EnqueueRenderCommand(cmd);
+    SendRenderCommand([&](RenderCommand& cmd)
+    {
+        cmd.type = RenderCommandType::SetRenderTarget;
+        cmd.setRenderTarget.renderTarget = renderTarget;
+    });
 
     SetDefaultViewport(device, renderTarget);
 }
@@ -7955,10 +8077,11 @@ static void ProcSetRenderTarget(const RenderCommand& cmd)
 
 static void SetDepthStencilSurface(GuestDevice* device, GuestSurface* depthStencil) 
 {
-    RenderCommand cmd;
-    cmd.type = RenderCommandType::SetDepthStencilSurface;
-    cmd.setDepthStencilSurface.depthStencil = depthStencil;
-    EnqueueRenderCommand(cmd);
+    SendRenderCommand([&](RenderCommand& cmd)
+    {
+        cmd.type = RenderCommandType::SetDepthStencilSurface;
+        cmd.setDepthStencilSurface.depthStencil = depthStencil;
+    });
 
     SetDefaultViewport(device, depthStencil);
 }
@@ -10075,15 +10198,16 @@ static void ProcClear(const RenderCommand& cmd)
 
 static void SetViewport(GuestDevice* device, GuestViewport* viewport)
 {
-    RenderCommand cmd;
-    cmd.type = RenderCommandType::SetViewport;
-    cmd.setViewport.x = viewport->x;
-    cmd.setViewport.y = viewport->y;
-    cmd.setViewport.width = viewport->width;
-    cmd.setViewport.height = viewport->height;
-    cmd.setViewport.minDepth = viewport->minZ;
-    cmd.setViewport.maxDepth = viewport->maxZ;
-    EnqueueRenderCommand(cmd);
+    SendRenderCommand([&](RenderCommand& cmd)
+    {
+        cmd.type = RenderCommandType::SetViewport;
+        cmd.setViewport.x = viewport->x;
+        cmd.setViewport.y = viewport->y;
+        cmd.setViewport.width = viewport->width;
+        cmd.setViewport.height = viewport->height;
+        cmd.setViewport.minDepth = viewport->minZ;
+        cmd.setViewport.maxDepth = viewport->maxZ;
+    });
 
     device->viewport.x = float(viewport->x);
     device->viewport.y = float(viewport->y);
@@ -10115,6 +10239,31 @@ static void ProcSetViewport(const RenderCommand& cmd)
     g_dirtyStates.scissorRect |= g_dirtyStates.viewport;
 }
 
+#if defined(__SWITCH__)
+// [Switch] SwitchPatchedTextureTable. A bit for every texture that was given a second picture (DiffPatchTexture), at its address' hash and never taken
+// back: no bit, no picture; with the bit the texture itself is asked. Few textures have one, and reading each one's record was a wait for memory.
+static std::atomic<uint64_t> g_patchedTextures[16];
+
+static uint32_t PatchedTextureBit(const GuestTexture* texture)
+{
+    return uint32_t((uint64_t(uintptr_t(texture)) * 0x9E3779B97F4A7C15ull) >> 54);
+}
+
+static void NotePatchedTexture(const GuestTexture* texture)
+{
+    const uint32_t bit = PatchedTextureBit(texture);
+    g_patchedTextures[bit / 64].fetch_or(uint64_t(1) << (bit % 64), std::memory_order_release);
+}
+
+static bool MayBePatchedTexture(const GuestTexture* texture)
+{
+    const uint32_t bit = PatchedTextureBit(texture);
+    return !g_patchedTextureTable.load(std::memory_order_relaxed) || (g_patchedTextures[bit / 64].load(std::memory_order_relaxed) >> (bit % 64) & 1) != 0;
+}
+#else
+static constexpr bool MayBePatchedTexture(const GuestTexture*) { return true; }
+#endif
+
 static void SetTexture(GuestDevice* device, uint32_t index, GuestTexture* texture) 
 {
     auto isPlayStation = Config::ControllerIcons == EControllerIcons::PlayStation;
@@ -10122,7 +10271,7 @@ static void SetTexture(GuestDevice* device, uint32_t index, GuestTexture* textur
     if (Config::ControllerIcons == EControllerIcons::Auto)
         isPlayStation = hid::g_inputDeviceController == hid::EInputDevice::PlayStation;
 
-    if (isPlayStation && texture != nullptr && texture->patchedTexture != nullptr)
+    if (isPlayStation && texture != nullptr && MayBePatchedTexture(texture) && texture->patchedTexture != nullptr)
         texture = texture->patchedTexture.get();
 
 #if defined(__SWITCH__)
@@ -10130,11 +10279,12 @@ static void SetTexture(GuestDevice* device, uint32_t index, GuestTexture* textur
         UnseenWatch(&UnseenState::Device::textures, index, uint64_t(uintptr_t(texture)));
 #endif
 
-    RenderCommand cmd;
-    cmd.type = RenderCommandType::SetTexture;
-    cmd.setTexture.index = index;
-    cmd.setTexture.texture = texture;
-    EnqueueRenderCommand(cmd);
+    SendRenderCommand([&](RenderCommand& cmd)
+    {
+        cmd.type = RenderCommandType::SetTexture;
+        cmd.setTexture.index = index;
+        cmd.setTexture.texture = texture;
+    });
 }
 
 #ifdef UNLEASHED_RECOMP_SHADER_SPECIALIZATION
@@ -10247,13 +10397,14 @@ static void ProcSetTexture(const RenderCommand& cmd)
 
 static void SetScissorRect(GuestDevice* device, GuestRect* rect)
 {
-    RenderCommand cmd;
-    cmd.type = RenderCommandType::SetScissorRect;
-    cmd.setScissorRect.top = rect->top;
-    cmd.setScissorRect.left = rect->left;
-    cmd.setScissorRect.bottom = rect->bottom;
-    cmd.setScissorRect.right = rect->right;
-    EnqueueRenderCommand(cmd);
+    SendRenderCommand([&](RenderCommand& cmd)
+    {
+        cmd.type = RenderCommandType::SetScissorRect;
+        cmd.setScissorRect.top = rect->top;
+        cmd.setScissorRect.left = rect->left;
+        cmd.setScissorRect.bottom = rect->bottom;
+        cmd.setScissorRect.right = rect->right;
+    });
 }
 
 static void ProcSetScissorRect(const RenderCommand& cmd)
@@ -11041,12 +11192,30 @@ static RenderBorderColor ConvertBorderColor(uint32_t value)
 struct LocalRenderCommandQueue
 {
     // Booleans, 16 samplers, up to 4 + 4 constant runs and the draw.
-    RenderCommand commands[32];
+    static constexpr uint32_t MOST = 32;
+    RenderCommand own[MOST];
+    RenderCommand* commands = own;
     uint32_t count = 0;
+
+#if defined(__SWITCH__)
+    // SwitchCommandsInPlace: behind the batch's last command, where they will stay. Nothing else is sent between this and submit() (which looks).
+    LocalRenderCommandQueue()
+    {
+        if (!g_commandsInPlace.load(std::memory_order_relaxed) || !ShouldBatchRenderCommands())
+            return;
+
+        auto& batch = g_deferredRenderCommands;
+        if (batch.count + MOST > RenderCommandBatchCapacity()) [[unlikely]]
+            FlushDeferredRenderCommands();
+        commands = batch.commands + batch.count;
+        __builtin_prefetch(commands + 5, 1, 3);
+        __builtin_prefetch(commands + 7, 1, 3);
+    }
+#endif
 
     RenderCommand& enqueue()
     {
-        assert(count < std::size(commands));
+        assert(count < MOST);
         return commands[count++];
     }
 
@@ -11056,11 +11225,18 @@ struct LocalRenderCommandQueue
         {
             // The draw goes out together with the state changes that preceded it.
             auto& batch = g_deferredRenderCommands;
-            if (batch.count + count > RenderCommandBatchCapacity())
-                FlushDeferredRenderCommands();
+            if (commands == batch.commands + batch.count)
+            {
+                batch.count += count;
+            }
+            else
+            {
+                if (batch.count + count > RenderCommandBatchCapacity())
+                    FlushDeferredRenderCommands();
 
-            for (uint32_t i = 0; i < count; i++)
-                batch.commands[batch.count++] = commands[i];
+                for (uint32_t i = 0; i < count; i++)
+                    batch.commands[batch.count++] = commands[i];
+            }
 
 #if defined(__SWITCH__)
             // [Switch] SwitchBatchSeveralDraws. Each hand-over of the batch can wake the render thread,
@@ -11088,6 +11264,22 @@ struct LocalRenderCommandQueue
 // of consecutive changed groups instead (at most four; more runs copy the span as before). The render
 // thread applies each copy to its own array, which already holds the unchanged registers, so it ends up
 // with the same values either way.
+static inline uint8_t* CopyConstants(const uint32_t* constants, uint32_t size) // size: a multiple of 64.
+{
+    auto& allocator = CurrentIntermediaryUploadAllocator();
+    if (!g_commandsInPlace.load(std::memory_order_relaxed))
+        return allocator.allocate(constants, size);
+
+    uint8_t* const memory = allocator.allocate(size);
+    const uint8_t* from = reinterpret_cast<const uint8_t*>(constants);
+    for (uint8_t *to = memory, *end = memory + size; to != end; to += 64, from += 64)
+    {
+        __builtin_prefetch(to + 256, 1, 3); // (The next draws' lie behind it.)
+        vst1q_u8_x4(to, vld1q_u8_x4(from));
+    }
+    return memory;
+}
+
 static void EnqueueShaderConstants(LocalRenderCommandQueue& queue, RenderCommandType type, const uint32_t* constants,
     uint64_t dirty, uint32_t groupCount)
 {
@@ -11101,13 +11293,13 @@ static void EnqueueShaderConstants(LocalRenderCommandQueue& queue, RenderCommand
             cmd.type = type;
             if (type == RenderCommandType::SetVertexShaderConstants)
             {
-                cmd.setVertexShaderConstants.memory = CurrentIntermediaryUploadAllocator().allocate(&constants[index], size);
+                cmd.setVertexShaderConstants.memory = CopyConstants(&constants[index], size);
                 cmd.setVertexShaderConstants.index = index;
                 cmd.setVertexShaderConstants.size = size;
             }
             else
             {
-                cmd.setPixelShaderConstants.memory = CurrentIntermediaryUploadAllocator().allocate(&constants[index], size);
+                cmd.setPixelShaderConstants.memory = CopyConstants(&constants[index], size);
                 cmd.setPixelShaderConstants.index = index;
                 cmd.setPixelShaderConstants.size = size;
             }
@@ -13273,10 +13465,11 @@ static void SetVertexDeclaration(GuestDevice* device, GuestVertexDeclaration* ve
     if (unseen_walk::g_watch) [[unlikely]]
         UnseenWatch(&UnseenState::Device::declaration, uint64_t(uintptr_t(vertexDeclaration)));
 #endif
-    RenderCommand cmd;
-    cmd.type = RenderCommandType::SetVertexDeclaration;
-    cmd.setVertexDeclaration.vertexDeclaration = vertexDeclaration;
-    EnqueueRenderCommand(cmd);
+    SendRenderCommand([&](RenderCommand& cmd)
+    {
+        cmd.type = RenderCommandType::SetVertexDeclaration;
+        cmd.setVertexDeclaration.vertexDeclaration = vertexDeclaration;
+    });
 
     device->vertexDeclaration = g_memory.MapVirtual(vertexDeclaration);
 }
@@ -13373,10 +13566,11 @@ static GuestShader* CreateVertexShader(const be<uint32_t>* function)
 
 static void SetVertexShader(GuestDevice* device, GuestShader* shader)
 {
-    RenderCommand cmd;
-    cmd.type = RenderCommandType::SetVertexShader;
-    cmd.setVertexShader.shader = shader;
-    EnqueueRenderCommand(cmd);
+    SendRenderCommand([&](RenderCommand& cmd)
+    {
+        cmd.type = RenderCommandType::SetVertexShader;
+        cmd.setVertexShader.shader = shader;
+    });
 #if defined(__SWITCH__)
     if (IsPresentThread())
         g_unseenShader = shader;
@@ -13396,13 +13590,14 @@ static void SetStreamSource(GuestDevice* device, uint32_t index, GuestBuffer* bu
     if (unseen_walk::g_watch) [[unlikely]]
         UnseenWatch(&UnseenState::Device::streams, index, uint64_t(uint64_t(uintptr_t(buffer)) * 0x100000001B3ull ^ uint64_t(offset) << 32 ^ stride));
 #endif
-    RenderCommand cmd;
-    cmd.type = RenderCommandType::SetStreamSource;
-    cmd.setStreamSource.index = index;
-    cmd.setStreamSource.buffer = buffer;
-    cmd.setStreamSource.offset = offset;
-    cmd.setStreamSource.stride = stride;
-    EnqueueRenderCommand(cmd);
+    SendRenderCommand([&](RenderCommand& cmd)
+    {
+        cmd.type = RenderCommandType::SetStreamSource;
+        cmd.setStreamSource.index = index;
+        cmd.setStreamSource.buffer = buffer;
+        cmd.setStreamSource.offset = offset;
+        cmd.setStreamSource.stride = stride;
+    });
 }
 
 static void ProcSetStreamSource(const RenderCommand& cmd)
@@ -13436,10 +13631,11 @@ static void SetIndices(GuestDevice* device, GuestBuffer* buffer)
     if (unseen_walk::g_watch) [[unlikely]]
         UnseenWatch(&UnseenState::Device::indices, uint64_t(uintptr_t(buffer)));
 #endif
-    RenderCommand cmd;
-    cmd.type = RenderCommandType::SetIndices;
-    cmd.setIndices.buffer = buffer;
-    EnqueueRenderCommand(cmd);
+    SendRenderCommand([&](RenderCommand& cmd)
+    {
+        cmd.type = RenderCommandType::SetIndices;
+        cmd.setIndices.buffer = buffer;
+    });
 }
 
 static void ProcSetIndices(const RenderCommand& cmd)
@@ -13469,10 +13665,11 @@ static void SetPixelShader(GuestDevice* device, GuestShader* shader)
     if (unseen_walk::g_watch) [[unlikely]]
         UnseenWatch(&UnseenState::Device::shaders, 1, static_cast<const GuestShader*>(shader));
 #endif
-    RenderCommand cmd;
-    cmd.type = RenderCommandType::SetPixelShader;
-    cmd.setPixelShader.shader = shader;
-    EnqueueRenderCommand(cmd);
+    SendRenderCommand([&](RenderCommand& cmd)
+    {
+        cmd.type = RenderCommandType::SetPixelShader;
+        cmd.setPixelShader.shader = shader;
+    });
 }
 
 static void ProcSetPixelShader(const RenderCommand& cmd)
@@ -13609,17 +13806,20 @@ static std::thread g_renderThread([]
             {
                 const auto& args = command.executeCommandBatch;
                 g_renderCommandsTaken.store(g_renderCommandsTaken.load(std::memory_order_relaxed) + args.count, std::memory_order_relaxed);
-                lookahead.batch = args.batch->commands;
+                lookahead.batch = args.commands;
                 lookahead.batchCount = args.count;
                 for (uint32_t k = 0; k < args.count; k++)
                 {
                     lookahead.batchNext = k + 1;
-                    ProcessRenderCommand(args.batch->commands[k]);
+                    ProcessRenderCommand(args.commands[k]);
                 }
                 lookahead.batch = nullptr;
                 lookahead.batchNext = 0;
                 lookahead.batchCount = 0;
-                g_renderCommandBatchPool.GiveBack(args.batch);
+                if (args.batch != nullptr)
+                    g_renderCommandBatchPool.GiveBack(args.batch);
+                else
+                    g_renderCommandRing.done.store(args.end, std::memory_order_release);
                 continue;
             }
 
@@ -14259,7 +14459,12 @@ static void MakePictureData(GuestPictureData* pictureData, uint8_t* data, uint32
 
             DiffPatchTexture(texture, data, dataSize, hash);
 
-            pictureData->texture = g_memory.MapVirtual(g_userHeap.AllocPhysical<GuestTexture>(std::move(texture)));
+            auto* kept = g_userHeap.AllocPhysical<GuestTexture>(std::move(texture));
+#if defined(__SWITCH__)
+            if (kept->patchedTexture != nullptr)
+                NotePatchedTexture(kept);
+#endif
+            pictureData->texture = g_memory.MapVirtual(kept);
             pictureData->type = 0;
         }
     }

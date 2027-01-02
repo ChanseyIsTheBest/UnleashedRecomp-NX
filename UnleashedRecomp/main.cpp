@@ -38,6 +38,7 @@
 #include <gpu/deko3d_port.h>
 #include <patches/message_dispatch.h>
 #include <patches/native_hot_patches.h>
+#include <patches/native_scene.h>
 #include <patches/audio_dsp_patches.h>
 #include <patches/movie_hevc_patches.h>
 #include <patches/sound_opus_patches.h>
@@ -530,6 +531,7 @@ int main(int argc, char *argv[])
     InitMessageDispatch(g_memory.base);
     InitNativeHotFunctions(g_memory.base);
     InitRound15Natives(g_memory.base);
+    InitSceneNatives();
 #ifndef UNLEASHED_RECOMP_BASE_CODE // (its functions are machine copies there)
     InitAudioDsp();
 #endif

@@ -928,7 +928,7 @@ PPC_FUNC(sub_82E29020)
         ctx.r4.u64 = context;
         ctx.r5.u64 = flags;
         ctx.r6.u64 = kind;
-        UNSEEN_ORIGINAL(82E29020)(ctx, base);
+        SceneNative_82E29020(ctx, base); // (patches/native_scene.h: the native, or the original)
         return;
     }
 
@@ -1029,7 +1029,7 @@ PPC_FUNC(sub_82E29020)
     ctx.r4.u64 = context;
     ctx.r5.u64 = flags;
     ctx.r6.u64 = kind;
-    UNSEEN_ORIGINAL(82E29020)(ctx, base);
+    SceneNative_82E29020(ctx, base); // (patches/native_scene.h: the native, or the original)
     if (g_watch)
         Skipping(false);
     g_entries.bytes = 0;
@@ -1285,7 +1285,7 @@ PPC_FUNC(sub_82E2C1B8)
     const uint32_t mesh = ctx.r3.u32, context = ctx.r4.u32, flags = ctx.r5.u32;
     if (g_unseenModeNow == 0 || walk.cursor == UINT32_MAX || !IsPresentThread())
     {
-        UNSEEN_ORIGINAL(82E2C1B8)(ctx, base);
+        SceneNative_82E2C1B8(ctx, base);
         return;
     }
 
@@ -1294,7 +1294,7 @@ PPC_FUNC(sub_82E2C1B8)
     const Verdict* const verdicts = walk.instances + walk.cursor;
     if (count > UnseenWalk::MOST - walk.cursor) // (As counted in 82E2C698: never.)
     {
-        UNSEEN_ORIGINAL(82E2C1B8)(ctx, base);
+        SceneNative_82E2C1B8(ctx, base);
         return;
     }
     walk.cursor += count;
@@ -1377,7 +1377,7 @@ PPC_FUNC(sub_82E2C1B8)
         }
         ctx.r4.u64 = context;
         ctx.r5.u64 = flags;
-        UNSEEN_ORIGINAL(82E2C1B8)(ctx, base);
+        SceneNative_82E2C1B8(ctx, base);
         ctx.r1.u64 = stack;
         g_drawn = UNKNOWN;
         g_unseenRun = nullptr;

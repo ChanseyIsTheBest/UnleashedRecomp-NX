@@ -874,6 +874,27 @@ static ModifierCacheEntry g_ownerModifierCache[512];
 static ModifierCacheEntry g_ownerModifierCacheLarge[2048][2];
 static uint8_t g_ownerModifierCacheVictim[2048];
 
+// SwitchModifierCaches: the next two threads that look one up have such a cache as well. The first is not always the game's (a loading screen has a
+// thread of its own), and the game's then went on with the 64 entries of everybody else. A cache belongs to one thread for good.
+struct ModifierCacheOfThread
+{
+    std::atomic<uintptr_t> owner{ 0 };
+    ModifierCacheEntry sets[2048][2];
+    uint8_t victim[2048];
+};
+static ModifierCacheOfThread g_moreModifierCaches[2];
+
+static ModifierCacheOfThread* MoreModifierCache(uintptr_t self)
+{
+    for (auto& cache : g_moreModifierCaches)
+    {
+        uintptr_t owner = cache.owner.load(std::memory_order_relaxed);
+        if (owner == self || (owner == 0 && cache.owner.compare_exchange_strong(owner, self, std::memory_order_relaxed)))
+            return &cache;
+    }
+    return nullptr;
+}
+
 static uintptr_t CurrentThreadTlsRegion()
 {
     uintptr_t region;
@@ -894,22 +915,24 @@ static std::optional<CsdModifier> FindModifier(uint32_t data)
 
         ModifierCacheEntry* cache;
         uint32_t shift;
-        if (owner == self && Config::SwitchLargeModifierCache)
+        ModifierCacheOfThread* const more = owner != self && Config::SwitchLargeModifierCache && Config::SwitchModifierCaches ? MoreModifierCache(self) : nullptr;
+        if ((owner == self && Config::SwitchLargeModifierCache) || more != nullptr)
         {
+            auto& victims = more != nullptr ? more->victim : g_ownerModifierCacheVictim;
             const uint32_t generation = g_pathsGeneration.load(std::memory_order_acquire);
             const uint32_t set = (data * 0x9E3779B1u) >> 21;
-            ModifierCacheEntry* ways = g_ownerModifierCacheLarge[set];
+            ModifierCacheEntry* ways = more != nullptr ? more->sets[set] : g_ownerModifierCacheLarge[set];
             for (uint32_t way = 0; way < 2; way++)
             {
                 if (ways[way].generation == generation && ways[way].data == data)
                 {
-                    g_ownerModifierCacheVictim[set] = uint8_t(way ^ 1);
+                    victims[set] = uint8_t(way ^ 1);
                     return ways[way].modifier;
                 }
             }
 
-            auto& entry = ways[g_ownerModifierCacheVictim[set]];
-            g_ownerModifierCacheVictim[set] ^= 1;
+            auto& entry = ways[victims[set]];
+            victims[set] ^= 1;
             entry.modifier = FindModifierUncached(data);
             entry.data = data;
             entry.generation = generation;

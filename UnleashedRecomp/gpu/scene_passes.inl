@@ -102,6 +102,7 @@ static std::string SceneSetPhase(const std::string& phase)
         { "depthclears", &g_deferDepthClears },
         { "eagerdepth", &g_eagerDepthTransitions },
         { "dark", &g_darkLights }, // SwitchDeko3DDarkLights
+        { "scenenatives", &g_sceneNatives }, // SwitchNativeScene (patches/native_scene.h)
     };
 
     static bool s_configured[std::size(NAMES)];

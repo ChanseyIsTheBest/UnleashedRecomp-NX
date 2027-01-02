@@ -12,6 +12,7 @@
 #   BASE_RULES    1: ppc_rules/ (tools/switch-base-rules.py) in place of ppc/; 2: and every changed load checked
 #   BASE_CODE     1: ppc_base/ (tools/base-codegen) in place of ppc/, with the machine copies; 2: without them;
 #                 3: a test build that runs each copy and its original and compares them (cpu/base_code_guard.cpp)
+#   NATIVE_GUARD  1: a test build that runs the scene's natives and their originals on the same state and compares them (tools/native_guard.py first)
 #   PREDICTOR     1: with BASE_RULES, the base's memory predictor (docs/SWITCH-DEKO3D.md)
 #   MISS_TRACE    1: with BASE_RULES, the recorder of the memory predictor's rules (cpu/miss_trace.cpp)
 #   EXTERNAL_SHADERS  1: without the game's shaders, which are then read from unleashed_shaders.bin beside the NRO (shader_file.py)
@@ -25,7 +26,7 @@ root="$(pwd -W 2>/dev/null || pwd)"
 case "${DEVKITPRO:-}" in ?:*) ;; *) DEVKITPRO=C:/devkitPro ;; esac
 : "${HOST_TOOLS:=$root/build/host-tools}" "${BUILD_DIR:=build/switch-deko3d}" "${JOBS:=12}"
 : "${LTO:=0}" "${LTO_JOBS:=4}" "${PGO:=}" "${PGO_DIR:=$root/pgo-deko3d}"
-: "${EXTERNAL_SHADERS:=0}" "${DEKO3D_DEBUG:=0}" "${EXPLICIT_FMA:=1}" "${BASE_RULES:=0}" "${MISS_TRACE:=0}" "${BASE_CODE:=0}" "${PREDICTOR:=0}" "${BUILD_ID:=deko3d $(date '+%Y-%m-%d %H:%M')}"
+: "${EXTERNAL_SHADERS:=0}" "${DEKO3D_DEBUG:=0}" "${EXPLICIT_FMA:=1}" "${BASE_RULES:=0}" "${MISS_TRACE:=0}" "${BASE_CODE:=0}" "${PREDICTOR:=0}" "${NATIVE_GUARD:=0}" "${BUILD_ID:=deko3d $(date '+%Y-%m-%d %H:%M')}"
 bin="/$(echo "${DEVKITPRO%%:*}" | tr A-Z a-z)${DEVKITPRO#?:}"
 export TMP="${TMP:-$root/$BUILD_DIR}"; export TEMP="$TMP"
 export DEVKITPRO PATH="$bin/msys2/clang64/bin:$bin/devkitA64/bin:$bin/tools/bin:$PATH"
@@ -46,6 +47,7 @@ if [ ! -f "$BUILD_DIR/build.ninja" ] || [ "${RECONFIGURE:-0}" = 1 ]; then
     -DUNLEASHED_RECOMP_SWITCH_BASE_CODE_COPIES="$([ "$BASE_CODE" = 2 ] && echo OFF || echo ON)" \
     -DUNLEASHED_RECOMP_SWITCH_BASE_CODE_GUARD="$([ "$BASE_CODE" = 3 ] && echo ON || echo OFF)" \
     -DUNLEASHED_RECOMP_SWITCH_PREDICTOR="$(onoff "$PREDICTOR")" \
+    -DUNLEASHED_RECOMP_SWITCH_NATIVE_GUARD="$(onoff "$NATIVE_GUARD")" \
     -DUNLEASHED_RECOMP_SWITCH_MISS_TRACE="$(onoff "$MISS_TRACE")" \
     -DUNLEASHED_RECOMP_SWITCH_EXTERNAL_SHADERS="$(onoff "$EXTERNAL_SHADERS")" \
     -DUNLEASHED_RECOMP_SWITCH_LTO="$(onoff "$LTO")" -DUNLEASHED_RECOMP_SWITCH_LTO_JOBS="$LTO_JOBS" \

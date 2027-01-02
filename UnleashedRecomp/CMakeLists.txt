@@ -198,6 +198,7 @@ set(UNLEASHED_RECOMP_PATCHES_CXX_SOURCES
     "patches/message_dispatch.cpp"
     "patches/native_hot_patches.cpp"
     "patches/native_r15.cpp"
+    "patches/native_scene.cpp"
     "patches/native_r15_pool.cpp"
     "patches/native_r15_material.cpp"
     "patches/native_r15_localized.cpp"
@@ -475,6 +476,10 @@ target_link_libraries(UnleashedRecomp PRIVATE
     CURL::libcurl
     plume
 )
+
+if (UNLEASHED_RECOMP_SWITCH AND UNLEASHED_RECOMP_SWITCH_NATIVE_GUARD)
+    set_property(SOURCE "patches/native_scene.cpp" APPEND PROPERTY COMPILE_DEFINITIONS UNLEASHED_NATIVE_GUARD) # (tools/native_guard.py first)
+endif()
 
 if (UNLEASHED_RECOMP_SWITCH AND UNLEASHED_RECOMP_SWITCH_BASE_CODE)
     target_link_libraries(UnleashedRecomp PRIVATE UnleashedRecompBaseCode)

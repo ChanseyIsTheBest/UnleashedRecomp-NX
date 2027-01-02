@@ -574,10 +574,28 @@ Hook::Hook(const char* name_, const char* key_, PPCFunc* orig_, void (*native_)(
 
 bool GuardBusy() noexcept { return Thread().depth != 0; }
 
+// copies_off.txt beside the program: ranges of addresses ("82000000-82FFFFFF", any number, the ends belong to them) whose copies stay off, to find the
+// copy that a fault comes from. Without the file nothing is off.
+static bool IsListedOff(uint32_t address) {
+  static const std::vector<std::pair<uint32_t, uint32_t>> ranges = [] {
+    std::vector<std::pair<uint32_t, uint32_t>> list;
+    if (FILE* f = std::fopen("sdmc:/switch/UnleashedRecomp/copies_off.txt", "r")) {
+      unsigned from, to;
+      while (std::fscanf(f, "%x-%x", &from, &to) == 2) list.emplace_back(from, to);
+      std::fclose(f);
+      LOGFN("[copies] {} ranges of copies_off.txt stay off", list.size());
+    }
+    return list;
+  }();
+  for (const auto& r : ranges)
+    if (address >= r.first && address <= r.second) return true;
+  return false;
+}
+
 uint8_t InitHook(Hook& h, uint8_t* base) {
   h.guard_calls = guard_settings::calls;
   h.period = guard_settings::period;
-  const uint8_t state = GuestCodeMatches(h, base) ? kOn : kOff;
+  const uint8_t state = GuestCodeMatches(h, base) && !IsListedOff(h.code[0].address) ? kOn : kOff;
   h.state.store(state, std::memory_order_release);
   return state;
 }
